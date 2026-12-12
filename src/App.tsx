@@ -103,16 +103,28 @@ export default function App() {
   };
 
   const addToCart = (product: Product) => {
+    let message: string | null = null;
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.product.id === product.id);
       if (idx >= 0) {
-        const nextQty = Math.min(product.stock, prev[idx].qty + 1);
+        const current = prev[idx];
+        if (current.qty >= product.stock) {
+          message = `Only ${product.stock} in stock for ${product.name}.`;
+          return prev;
+        }
         const copy = [...prev];
-        copy[idx] = { ...copy[idx], qty: nextQty };
+        copy[idx] = { ...current, qty: current.qty + 1 };
+        message = `${product.name} quantity updated to ${copy[idx].qty}.`;
         return copy;
       }
+      if (product.stock <= 0) {
+        message = `${product.name} is out of stock.`;
+        return prev;
+      }
+      message = `${product.name} added to bill.`;
       return [...prev, { product, qty: 1, discount: 0 }];
     });
+    if (message) showToast(message);
   };
 
   const updateCartQty = (productId: number, qty: number) => {
@@ -207,6 +219,17 @@ export default function App() {
               onUpdateCartDiscount={updateCartDiscount}
               onRemoveFromCart={removeFromCart}
               onClearCart={() => setCart([])}
+              onLookupBarcode={async (barcode) => {
+                try {
+                  return await apiRequest<Product>(
+                    `/api/products/barcode/${encodeURIComponent(barcode)}?domain=${encodeURIComponent(domainKey)}`,
+                    {},
+                    token,
+                  );
+                } catch {
+                  return null;
+                }
+              }}
               onCheckout={async ({
                 customerId,
                 isGst,
@@ -227,6 +250,7 @@ export default function App() {
                       heldBillId,
                       items: cart.map((c) => ({
                         productId: c.product.id,
+                        barcode: c.product.barcode,
                         qty: c.qty,
                         discount: c.discount,
                       })),

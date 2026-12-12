@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Barcode,
   Download,
   FileSpreadsheet,
   Minus,
   PackagePlus,
   Plus,
+  Printer,
   Receipt,
   Search,
   Upload,
@@ -42,6 +44,100 @@ interface InventoryViewProps {
   onImportProducts: (items: ImportedInvoiceRow[]) => Promise<{ createdCount: number; updatedCount: number }>;
   onBillProduct: (product: Product) => void;
 }
+
+const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+const EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+const EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+const EAN_PARITY: Record<string, string> = {
+  '0':'LLLLLL','1':'LLGLGG','2':'LLGGLG','3':'LLGGGL','4':'LGLLGG','5':'LGGLLG','6':'LGGGLL','7':'LGLGLG','8':'LGLGGL','9':'LGGLGL',
+};
+
+function encodeEan13(input: string): string | null {
+  const digits = input.replace(/\D/g, '');
+  if (digits.length !== 13) return null;
+  const first = digits[0];
+  const left = digits.slice(1, 7).split('');
+  const right = digits.slice(7).split('');
+  const parity = EAN_PARITY[first];
+  if (!parity) return null;
+  let bits = '101'; // start
+  left.forEach((d, i) => {
+    const n = Number(d);
+    bits += (parity[i] === 'G' ? EAN_G[n] : EAN_L[n]);
+  });
+  bits += '01010'; // middle
+  right.forEach((d) => { bits += EAN_R[Number(d)]; });
+  bits += '101'; // end
+  return bits;
+}
+
+const CODE128B: string[] = [
+  '212222','222122','222221','121223','121322','131222','122213','122312','132212','221213',
+  '221312','231212','112232','122132','122231','113222','123122','123221','223211','221132',
+  '221231','213212','223112','312131','311222','321122','321221','312212','322112','322211',
+  '212123','212321','232121','111323','131123','131321','112313','132113','132311','211313',
+  '231113','231311','112133','112331','132131','113123','113321','133121','313121','211331',
+  '231131','213113','213311','213131','311123','311321','331121','312113','312311','332111',
+  '314111','221411','431111','111224','111422','121124','121421','141122','141221','112214',
+  '112412','122114','122411','142112','142211','241211','221114','413111','241112','134111',
+  '111242','121142','121241','114212','124112','124211','411212','421112','421211','212141',
+  '214121','412121','111143','111341','131141','114113','114311','411113','411311','113141',
+  '114131','311141','411131','211412','211214','211232','2331112',
+];
+
+function encodeCode128B(text: string): string | null {
+  if (!text) return null;
+  const codes: number[] = [104]; // Start B
+  for (const ch of text) {
+    const code = ch.charCodeAt(0) - 32;
+    if (code < 0 || code > 95) return null;
+    codes.push(code);
+  }
+  let checksum = codes[0];
+  for (let i = 1; i < codes.length; i++) checksum += codes[i] * i;
+  codes.push(checksum % 103);
+  codes.push(106); // Stop
+  let bits = '';
+  for (const c of codes) {
+    const pattern = CODE128B[c];
+    if (!pattern) return null;
+    for (let i = 0; i < pattern.length; i++) {
+      const w = Number(pattern[i]);
+      bits += (i % 2 === 0 ? '1' : '0').repeat(w);
+    }
+  }
+  return bits;
+}
+
+const BarcodeSvg: React.FC<{ value: string }> = ({ value }) => {
+  const normalized = (value || '').trim();
+  const ean = encodeEan13(normalized);
+  const bits = ean ?? encodeCode128B(normalized);
+  if (!bits) {
+    return <div className="text-[10px] font-mono text-slate-500 break-all px-2 py-3 border border-slate-200 rounded">{normalized || 'NO BARCODE'}</div>;
+  }
+  const width = Math.max(180, bits.length);
+  const height = 64;
+  let x = 0;
+  const rects: React.ReactNode[] = [];
+  for (let i = 0; i < bits.length; i++) {
+    if (bits[i] === '1') {
+      let j = i;
+      while (j < bits.length && bits[j] === '1') j++;
+      rects.push(<rect key={i} x={x} y={0} width={j - i} height={height} fill="#111" />);
+      x += (j - i);
+      i = j - 1;
+    } else {
+      x += 1;
+    }
+  }
+  return (
+    <svg viewBox={`0 0 ${bits.length} ${height}`} width="100%" height={height} preserveAspectRatio="none" aria-label={`Barcode ${normalized}`}>
+      <rect x={0} y={0} width={bits.length} height={height} fill="#fff" />
+      {rects}
+    </svg>
+  );
+};
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
   domainLabel,
@@ -96,6 +192,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     });
   }, [products, filterCat, lowStockOnly, query, settings.lowStockAlert]);
 
+  const [labelProduct, setLabelProduct] = useState<Product | null>(null);
+  const [labelQty, setLabelQty] = useState(1);
+  const labelPrintRef = useRef<HTMLDivElement | null>(null);
+
   const handleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim() || Number(newPrice) <= 0) return;
@@ -113,6 +213,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       setNewName('');
       setNewPrice('');
       setNewBarcode('');
+      setNewStock('25');
+      setNewCategory('General');
+      setNewGst('5');
     } finally {
       setSaving(false);
     }
@@ -180,6 +283,32 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     } finally {
       setSaving(false);
     }
+  };
+
+  const openBarcodeLabel = (product: Product) => {
+    setLabelProduct(product);
+    setLabelQty(1);
+  };
+
+  const printBarcodeLabels = () => {
+    if (!labelProduct || !labelPrintRef.current) return;
+    const html = labelPrintRef.current.innerHTML;
+    const win = window.open('', '_blank', 'width=900,height=700');
+    if (!win) return;
+    win.document.write(`<!doctype html><html><head><title>Barcode Labels - ${labelProduct.name}</title>
+      <style>
+        body{font-family:Arial,sans-serif;padding:16px;color:#111}
+        .sheet{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+        .label{border:1px dashed #999;border-radius:8px;padding:10px;text-align:center;min-height:150px;display:flex;flex-direction:column;justify-content:space-between}
+        .name{font-size:12px;font-weight:700;line-height:1.3;margin-bottom:6px}
+        .price{font-size:14px;font-weight:800;margin-top:6px}
+        .code{font-size:11px;font-family:monospace;margin-top:4px;letter-spacing:1px}
+        .meta{font-size:10px;color:#555}
+        svg{max-width:100%;height:64px}
+        @media print { body{padding:0} .label{break-inside:avoid} }
+      </style>
+    </head><body>${html}<script>window.onload=()=>{window.print();setTimeout(()=>window.close(),300);}</script></body></html>`);
+    win.document.close();
   };
 
   const totalValue = products.reduce((sum, p) => sum + p.price * p.stock, 0);
@@ -315,6 +444,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         </button>
                         <button
                           type="button"
+                          onClick={() => openBarcodeLabel(p)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200 flex items-center gap-1"
+                          title="Print barcode label"
+                        >
+                          <Barcode className="w-3 h-3" /> Barcode
+                        </button>
+                        <button
+                          type="button"
                           disabled={p.stock <= 0}
                           onClick={() => onBillProduct(p)}
                           className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-bold hover:bg-indigo-100 disabled:opacity-40 flex items-center gap-1"
@@ -417,9 +554,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   type="text"
                   value={newBarcode}
                   onChange={(e) => setNewBarcode(e.target.value)}
-                  placeholder="8901030..."
+                  placeholder="Leave blank to auto-generate EAN-13"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono"
                 />
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Unique barcode is generated/stored automatically. You can print labels after saving.
+                </p>
               </div>
 
               <button
@@ -430,6 +570,69 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 {saving ? 'Saving to PostgreSQL...' : 'Save Product'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Barcode Label Print Modal */}
+      {labelProduct && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl pop space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-extrabold text-lg text-slate-900">Barcode Label Print</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {labelProduct.name} • {labelProduct.barcode}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLabelProduct(null)}
+                className="p-2 rounded-xl bg-slate-100 text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1">Labels to print</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={labelQty}
+                  onChange={(e) => setLabelQty(Math.min(60, Math.max(1, Number(e.target.value) || 1)))}
+                  className="w-28 px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={printBarcodeLabels}
+                className="grad2 text-white px-4 py-2.5 rounded-2xl text-xs font-extrabold flex items-center gap-2"
+              >
+                <Printer className="w-4 h-4" />
+                Print Labels
+              </button>
+            </div>
+
+            <div ref={labelPrintRef}>
+              <div className="sheet grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {Array.from({ length: labelQty }).map((_, i) => (
+                  <div key={i} className="label border border-dashed border-slate-300 rounded-xl p-3 text-center bg-white">
+                    <div className="name text-xs font-extrabold text-slate-900 leading-snug min-h-[2rem]">
+                      {labelProduct.name}
+                    </div>
+                    <div className="flex justify-center my-2">
+                      <BarcodeSvg value={labelProduct.barcode} />
+                    </div>
+                    <div className="price text-sm font-extrabold text-slate-900">{formatINR(labelProduct.price)}</div>
+                    <div className="code text-[11px] font-mono tracking-wider text-slate-700 mt-1">{labelProduct.barcode}</div>
+                    <div className="meta text-[10px] text-slate-500 mt-1">{labelProduct.category} • GST {labelProduct.gst}%</div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}

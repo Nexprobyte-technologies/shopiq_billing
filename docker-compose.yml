@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: shopiq-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: billing_2_postgres
+      POSTGRES_USER: billing_2_super_user
+      POSTGRES_PASSWORD: "billing@.1A"
+    ports:
+      - "5432:5432"
+    volumes:
+      - shopiq_pgdata:/var/lib/postgresql/data
+
+volumes:
+  shopiq_pgdata:

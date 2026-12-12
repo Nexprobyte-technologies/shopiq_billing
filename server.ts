@@ -6,7 +6,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
-import { db, ensureSchemaAndSeed, getUserByEmail, resetDatabaseToSeed } from './src/db/index.ts';
+import { db, ensureSchemaAndSeed, getUserByEmail, resetDatabaseToSeed, usingInMemoryDb } from './src/db/index.ts';
 import * as schema from './src/db/schema.ts';
 import {
   hashPassword,
@@ -23,6 +23,44 @@ import {
   formatIsoDate,
   formatShortDate,
 } from './src/shared/catalog.ts';
+
+function computeEan13CheckDigit(digits12: string): string {
+  const sum = digits12.split('').reduce((acc, ch, idx) => {
+    const n = Number(ch);
+    return acc + n * (idx % 2 === 0 ? 1 : 3);
+  }, 0);
+  const mod = sum % 10;
+  return String((10 - mod) % 10);
+}
+
+function buildBarcodeCandidate(): string {
+  // 12-digit body (India prefix 890 + 9 random/time digits) + EAN-13 check digit
+  const timePart = Date.now().toString().slice(-7);
+  const randPart = Math.floor(100 + Math.random() * 900).toString(); // 3 digits
+  const body = `890${timePart}${randPart}`.slice(0, 12).padEnd(12, '0');
+  return `${body}${computeEan13CheckDigit(body)}`;
+}
+
+async function generateUniqueBarcode(domainKey?: string): Promise<string> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const candidate = buildBarcodeCandidate();
+    const existing = await db
+      .select({ id: schema.products.id })
+      .from(schema.products)
+      .where(eq(schema.products.barcode, candidate))
+      .limit(1);
+    if (existing.length === 0) return candidate;
+  }
+  // Fallback: timestamp-based unique value
+  const fallbackBody = `99${Date.now().toString().slice(-10)}`.slice(0, 12).padEnd(12, '0');
+  return `${fallbackBody}${computeEan13CheckDigit(fallbackBody)}`;
+}
+
+function normalizeBarcode(value: unknown): string {
+  return String(value ?? '')
+    .trim()
+    .replace(/[\s\r\n\t]+/g, '');
+}
 
 dotenv.config();
 
@@ -166,7 +204,11 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, database: 'postgresql', activeConnections: activeSockets.size });
+    res.json({
+      ok: true,
+      database: usingInMemoryDb ? 'in-memory (pg-mem)' : 'postgresql',
+      activeConnections: activeSockets.size,
+    });
   });
 
   // --- Authentication ---
@@ -196,7 +238,8 @@ async function startServer() {
       res.json({ token, user: sessionUser });
     } catch (err) {
       console.error('Login error:', err);
-      res.status(500).json({ error: 'Authentication service error.' });
+      const message = err instanceof Error ? err.message : 'Authentication service error.';
+      res.status(500).json({ error: 'Authentication service error.', detail: message });
     }
   });
 
@@ -253,7 +296,8 @@ async function startServer() {
       res.status(201).json({ token, user: sessionUser });
     } catch (err) {
       console.error('Register error:', err);
-      res.status(500).json({ error: 'Could not create account.' });
+      const message = err instanceof Error ? err.message : 'Could not create account.';
+      res.status(500).json({ error: 'Could not create account.', detail: message });
     }
   });
 
@@ -274,6 +318,36 @@ async function startServer() {
   });
 
   // --- Products & Inventory ---
+  app.get('/api/products/barcode/:code', requireAuth, async (req, res) => {
+    try {
+      const code = normalizeBarcode(req.params.code);
+      if (!code) {
+        res.status(400).json({ error: 'Barcode is required.' });
+        return;
+      }
+      const domainKey = req.query.domain ? getDomainDef(String(req.query.domain)).key : undefined;
+
+      const conditions = [eq(schema.products.barcode, code)];
+      if (domainKey) conditions.push(eq(schema.products.domainKey, domainKey));
+
+      const rows = await db
+        .select()
+        .from(schema.products)
+        .where(and(...conditions))
+        .limit(1);
+
+      const product = rows[0];
+      if (!product) {
+        res.status(404).json({ error: 'Product not found for this barcode.' });
+        return;
+      }
+      res.json(product);
+    } catch (err) {
+      console.error('Barcode lookup error:', err);
+      res.status(500).json({ error: 'Failed to lookup barcode.' });
+    }
+  });
+
   app.post('/api/products', requireAuth, async (req, res) => {
     try {
       const domainKey = getDomainDef(String(req.body?.domainKey ?? 'supermarket')).key;
@@ -283,15 +357,27 @@ async function startServer() {
       const price = Number(req.body?.price);
       const gst = Number(req.body?.gst ?? 5);
       const stock = Math.max(0, Math.floor(Number(req.body?.stock ?? 0)));
-      const barcodeInput = String(req.body?.barcode ?? '').trim();
+      const barcodeInput = normalizeBarcode(req.body?.barcode);
 
       if (!name || !Number.isFinite(price) || price <= 0) {
         res.status(400).json({ error: 'Valid product name and positive price are required.' });
         return;
       }
 
+      if (barcodeInput) {
+        const dup = await db
+          .select({ id: schema.products.id, name: schema.products.name })
+          .from(schema.products)
+          .where(eq(schema.products.barcode, barcodeInput))
+          .limit(1);
+        if (dup[0]) {
+          res.status(409).json({ error: `Barcode already assigned to "${dup[0].name}".` });
+          return;
+        }
+      }
+
       const sku = `${domainKey.slice(0, 2).toUpperCase()}${Date.now().toString().slice(-6)}`;
-      const barcode = barcodeInput || `890103${Math.floor(1000000 + Math.random() * 8999999)}`;
+      const barcode = barcodeInput || (await generateUniqueBarcode(domainKey));
 
       const created = await db.transaction(async (tx) => {
         const [prod] = await tx
@@ -332,7 +418,9 @@ async function startServer() {
       res.status(201).json(created);
     } catch (err) {
       console.error('Create product error:', err);
-      res.status(500).json({ error: 'Failed to save product.' });
+      const message = err instanceof Error ? err.message : 'Failed to save product.';
+      const isUnique = message.toLowerCase().includes('unique') || message.toLowerCase().includes('duplicate');
+      res.status(isUnique ? 409 : 500).json({ error: isUnique ? 'Barcode/SKU already exists. Please use a unique barcode.' : 'Failed to save product.', detail: message });
     }
   });
 
@@ -410,6 +498,7 @@ async function startServer() {
           .from(schema.products)
           .where(eq(schema.products.domainKey, domainKey));
 
+        const usedBarcodes = new Set(existingList.map((p) => normalizeBarcode(p.barcode)).filter(Boolean));
         let createdCount = 0;
         let updatedCount = 0;
         let idx = 0;
@@ -421,14 +510,14 @@ async function startServer() {
           const stock = Math.max(0, Math.floor(Number(raw?.stock ?? 0)));
           const gst = Number.isFinite(Number(raw?.gst)) ? Number(raw.gst) : 5;
           const category = String(raw?.category ?? 'Imported').trim() || 'Imported';
-          const barcode = String(raw?.barcode ?? '').trim();
+          const barcode = normalizeBarcode(raw?.barcode);
 
           if (!name || !Number.isFinite(price) || price <= 0) continue;
 
           const matched = existingList.find(
             (p) =>
               p.name.toLowerCase() === name.toLowerCase() ||
-              (barcode && p.barcode === barcode),
+              (barcode && normalizeBarcode(p.barcode) === barcode),
           );
 
           if (matched) {
@@ -438,22 +527,37 @@ async function startServer() {
                 stock: matched.stock + stock,
                 price: Number(price.toFixed(2)),
                 gst,
+                barcode: matched.barcode || barcode || matched.barcode,
               })
               .where(eq(schema.products.id, matched.id));
+            if (barcode) usedBarcodes.add(barcode);
             updatedCount += 1;
           } else {
+            let finalBarcode = barcode;
+            if (!finalBarcode || usedBarcodes.has(finalBarcode)) {
+              // ensure unique barcode for imported row
+              do {
+                finalBarcode = buildBarcodeCandidate();
+              } while (usedBarcodes.has(finalBarcode));
+            }
+            usedBarcodes.add(finalBarcode);
+
             const sku = `IMP${Date.now().toString().slice(-5)}${idx}`;
-            await tx.insert(schema.products).values({
-              sku,
-              domainKey,
-              name,
-              category,
-              price: Number(price.toFixed(2)),
-              gst,
-              stock,
-              barcode: barcode || `890109${Math.floor(1000000 + Math.random() * 8999999)}`,
-              sold: 0,
-            });
+            const [created] = await tx
+              .insert(schema.products)
+              .values({
+                sku,
+                domainKey,
+                name,
+                category,
+                price: Number(price.toFixed(2)),
+                gst,
+                stock,
+                barcode: finalBarcode,
+                sold: 0,
+              })
+              .returning();
+            existingList.push(created);
             createdCount += 1;
           }
         }
@@ -483,7 +587,35 @@ async function startServer() {
       res.status(201).json(result);
     } catch (err) {
       console.error('Import invoice error:', err);
-      res.status(500).json({ error: 'Failed to import invoice items.' });
+      const message = err instanceof Error ? err.message : 'Failed to import invoice items.';
+      const isUnique = message.toLowerCase().includes('unique') || message.toLowerCase().includes('duplicate');
+      res.status(isUnique ? 409 : 500).json({
+        error: isUnique ? 'Import failed due to duplicate barcode. Please ensure each barcode is unique.' : 'Failed to import invoice items.',
+        detail: message,
+      });
+    }
+  });
+
+  app.post('/api/products/barcode-lookup', requireAuth, async (req, res) => {
+    try {
+      const code = normalizeBarcode(req.body?.barcode ?? req.body?.code);
+      const domainKey = req.body?.domainKey ? getDomainDef(String(req.body.domainKey)).key : undefined;
+      if (!code) {
+        res.status(400).json({ error: 'Barcode is required.' });
+        return;
+      }
+      const conditions = [eq(schema.products.barcode, code)];
+      if (domainKey) conditions.push(eq(schema.products.domainKey, domainKey));
+      const rows = await db.select().from(schema.products).where(and(...conditions)).limit(1);
+      const product = rows[0];
+      if (!product) {
+        res.status(404).json({ error: 'Product not found for this barcode.' });
+        return;
+      }
+      res.json(product);
+    } catch (err) {
+      console.error('Barcode lookup (POST) error:', err);
+      res.status(500).json({ error: 'Failed to lookup barcode.' });
     }
   });
 
@@ -520,9 +652,14 @@ async function startServer() {
           const prodId = Number(item?.productId);
           const qty = Math.max(1, Math.floor(Number(item?.qty ?? 1)));
           const discPct = Math.min(90, Math.max(0, Number(item?.discount ?? 0)));
+          const scannedBarcode = normalizeBarcode(item?.barcode);
           const prod = prodMap.get(prodId);
           if (!prod) {
             throw new Error(`Product ID ${prodId} not found in ${domainDef.name}`);
+          }
+          // Barcode safety: if client sent a barcode, it must match the exact product barcode
+          if (scannedBarcode && scannedBarcode !== normalizeBarcode(prod.barcode)) {
+            throw new Error(`Barcode mismatch for ${prod.name}. Scanned barcode does not match this product.`);
           }
           if (prod.stock < qty) {
             throw new Error(`Insufficient stock for ${prod.name} (Available: ${prod.stock})`);

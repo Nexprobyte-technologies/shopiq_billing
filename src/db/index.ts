@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { count, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzle as drizzleNodePg, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { hashPassword } from '../lib/auth.ts';
 import {
@@ -17,19 +17,49 @@ export const PG_PORT = Number(process.env.PGPORT) || 5432;
 export const PG_DATABASE = process.env.PGDATABASE ?? 'billing_2_postgres';
 export const PG_USERNAME = process.env.PGUSER ?? 'billing_2_super_user';
 
-export const pool = new Pool(
-  process.env.DATABASE_URL
-    ? { connectionString: process.env.DATABASE_URL }
-    : {
-        host: PG_HOST,
-        port: PG_PORT,
-        database: PG_DATABASE,
-        user: PG_USERNAME,
-        password: process.env.PGPASSWORD,
-      },
-);
+type DbClient = NodePgDatabase<typeof schema>;
 
-export const db = drizzle(pool, { schema });
+function createPgPool(): Pool {
+  return new Pool(
+    process.env.DATABASE_URL
+      ? { connectionString: process.env.DATABASE_URL }
+      : {
+          host: PG_HOST,
+          port: PG_PORT,
+          database: PG_DATABASE,
+          user: PG_USERNAME,
+          password: process.env.PGPASSWORD,
+        },
+  );
+}
+
+const preferMemory =
+  process.env.USE_INMEMORY_DB === 'true' || process.env.USE_INMEMORY_DB === '1';
+
+let pgPool: Pool | null = preferMemory ? null : createPgPool();
+let pgliteClient: any = null;
+
+export let usingInMemoryDb = preferMemory;
+// Default to Postgres client; may be swapped to PGlite on fallback.
+export let db: DbClient = (preferMemory ? (null as any) : drizzleNodePg(pgPool!, { schema }));
+
+async function ensureMemoryDb(): Promise<void> {
+  if (pgliteClient) return;
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { drizzle } = await import('drizzle-orm/pglite');
+  pgliteClient = new PGlite();
+  db = drizzle(pgliteClient as any, { schema }) as unknown as DbClient;
+  usingInMemoryDb = true;
+}
+
+async function execRaw(sqlText: string): Promise<void> {
+  if (usingInMemoryDb && pgliteClient) {
+    await pgliteClient.exec(sqlText);
+    return;
+  }
+  if (!pgPool) throw new Error('PostgreSQL pool not initialized');
+  await pgPool.query(sqlText);
+}
 
 let initPromise: Promise<void> | null = null;
 
@@ -42,8 +72,8 @@ function parseSeedDateToIso(dateStr: string): string {
 }
 
 async function createTables(): Promise<void> {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS users (
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL,
@@ -51,9 +81,8 @@ async function createTables(): Promise<void> {
       role TEXT NOT NULL DEFAULT 'Store Owner',
       profile TEXT NOT NULL DEFAULT 'supermarket',
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS products (
+    )`,
+    `CREATE TABLE IF NOT EXISTS products (
       id SERIAL PRIMARY KEY,
       sku TEXT NOT NULL UNIQUE,
       domain_key TEXT NOT NULL,
@@ -65,9 +94,8 @@ async function createTables(): Promise<void> {
       barcode TEXT NOT NULL,
       sold INTEGER NOT NULL DEFAULT 0,
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS customers (
+    )`,
+    `CREATE TABLE IF NOT EXISTS customers (
       id SERIAL PRIMARY KEY,
       code TEXT NOT NULL UNIQUE,
       profile_key TEXT NOT NULL,
@@ -78,9 +106,8 @@ async function createTables(): Promise<void> {
       outstanding DOUBLE PRECISION NOT NULL DEFAULT 0,
       credit_limit DOUBLE PRECISION NOT NULL DEFAULT 5000,
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS invoices (
+    )`,
+    `CREATE TABLE IF NOT EXISTS invoices (
       id SERIAL PRIMARY KEY,
       invoice_no TEXT NOT NULL UNIQUE,
       domain_key TEXT NOT NULL,
@@ -100,9 +127,8 @@ async function createTables(): Promise<void> {
       iso_date TEXT NOT NULL,
       created_by TEXT NOT NULL DEFAULT 'demo@shopiq.com',
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS held_bills (
+    )`,
+    `CREATE TABLE IF NOT EXISTS held_bills (
       id SERIAL PRIMARY KEY,
       domain_key TEXT NOT NULL,
       customer_name TEXT NOT NULL DEFAULT 'Walk-in Customer',
@@ -111,9 +137,8 @@ async function createTables(): Promise<void> {
       payment_method TEXT NOT NULL DEFAULT 'Cash',
       items_json JSONB NOT NULL,
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS business_kpis (
+    )`,
+    `CREATE TABLE IF NOT EXISTS business_kpis (
       profile_key TEXT PRIMARY KEY,
       today_sales DOUBLE PRECISION NOT NULL,
       monthly_sales DOUBLE PRECISION NOT NULL,
@@ -122,9 +147,8 @@ async function createTables(): Promise<void> {
       total_customers INTEGER NOT NULL,
       pending_payments DOUBLE PRECISION NOT NULL,
       series_json JSONB NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS clients (
+    )`,
+    `CREATE TABLE IF NOT EXISTS clients (
       id SERIAL PRIMARY KEY,
       code TEXT NOT NULL UNIQUE,
       business TEXT NOT NULL,
@@ -134,9 +158,8 @@ async function createTables(): Promise<void> {
       login TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'Active',
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS notifications (
+    )`,
+    `CREATE TABLE IF NOT EXISTS notifications (
       id SERIAL PRIMARY KEY,
       domain_key TEXT NOT NULL,
       title TEXT NOT NULL,
@@ -145,9 +168,8 @@ async function createTables(): Promise<void> {
       is_read BOOLEAN NOT NULL DEFAULT FALSE,
       time_label TEXT NOT NULL DEFAULT 'Just now',
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS store_settings (
+    )`,
+    `CREATE TABLE IF NOT EXISTS store_settings (
       domain_key TEXT PRIMARY KEY,
       shop_name TEXT NOT NULL DEFAULT '',
       gst_default BOOLEAN NOT NULL DEFAULT TRUE,
@@ -156,14 +178,28 @@ async function createTables(): Promise<void> {
       whatsapp BOOLEAN NOT NULL DEFAULT TRUE,
       auto_backup BOOLEAN NOT NULL DEFAULT TRUE,
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_products_domain ON products(domain_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_customers_profile ON customers(profile_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_invoices_domain ON invoices(domain_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_invoices_profile ON invoices(profile_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_notifications_domain ON notifications(domain_key)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_products_barcode_unique ON products(barcode)`,
+  ];
 
-    CREATE INDEX IF NOT EXISTS idx_products_domain ON products(domain_key);
-    CREATE INDEX IF NOT EXISTS idx_customers_profile ON customers(profile_key);
-    CREATE INDEX IF NOT EXISTS idx_invoices_domain ON invoices(domain_key);
-    CREATE INDEX IF NOT EXISTS idx_invoices_profile ON invoices(profile_key);
-    CREATE INDEX IF NOT EXISTS idx_notifications_domain ON notifications(domain_key);
-  `);
+  for (const sql of statements) {
+    try {
+      await execRaw(sql);
+    } catch (err) {
+      // Ignore duplicate-index race/legacy-data conflicts for barcode unique index
+      const msg = String((err as any)?.message ?? '').toLowerCase();
+      if (sql.includes('idx_products_barcode_unique') && (msg.includes('duplicate') || msg.includes('unique'))) {
+        console.warn('[db] Could not create unique barcode index due to existing duplicate barcodes. Resolve duplicates to enforce uniqueness.');
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 async function seedDefaultUsers(): Promise<void> {
@@ -209,7 +245,6 @@ async function seedOperationalData(): Promise<void> {
     await db.insert(schema.products).values(productRows);
   }
 
-  const customerCodeToId = new Map<string, number>();
   for (const [profileKey, list] of Object.entries(SEED_CUSTOMERS)) {
     for (const c of list) {
       const [inserted] = await db
@@ -225,9 +260,6 @@ async function seedOperationalData(): Promise<void> {
           creditLimit: c.limit,
         })
         .returning({ id: schema.customers.id });
-      if (inserted) {
-        customerCodeToId.set(c.id, inserted.id);
-      }
 
       for (const hist of c.history) {
         const sampleProd = SEED_PRODUCTS[profileKey]?.[0];
@@ -348,28 +380,62 @@ async function seedOperationalData(): Promise<void> {
   );
 }
 
+async function initDb(): Promise<void> {
+  if (preferMemory) {
+    await ensureMemoryDb();
+  }
+  await createTables();
+  await seedDefaultUsers();
+  const existingProducts = await db.select({ total: count() }).from(schema.products);
+  if (Number(existingProducts[0]?.total ?? 0) === 0) {
+    await seedOperationalData();
+  }
+}
+
 export async function ensureSchemaAndSeed(): Promise<void> {
   if (!initPromise) {
     initPromise = (async () => {
-      await createTables();
-      await seedDefaultUsers();
-      const existingProducts = await db.select({ total: count() }).from(schema.products);
-      if (Number(existingProducts[0]?.total ?? 0) === 0) {
-        await seedOperationalData();
+      try {
+        await initDb();
+      } catch (err) {
+        const code = (err as any)?.code;
+        const canFallback =
+          !preferMemory &&
+          process.env.NODE_ENV !== 'production' &&
+          (code === 'ECONNREFUSED' ||
+            code === 'ENOTFOUND' ||
+            code === '28P01' ||
+            code === '3D000' ||
+            code === 'ECONNRESET' ||
+            code === 'ETIMEDOUT' ||
+            code === 'EHOSTUNREACH');
+
+        if (canFallback) {
+          console.warn(
+            `[db] PostgreSQL unavailable (${code ?? 'error'}). Falling back to in-memory DB (data resets on restart).`,
+          );
+          try {
+            await pgPool?.end();
+          } catch {}
+          pgPool = null;
+          await ensureMemoryDb();
+          await initDb();
+          return;
+        }
+
+        initPromise = null;
+        throw err;
       }
-    })().catch((err) => {
-      initPromise = null;
-      throw err;
-    });
+    })();
   }
   return initPromise;
 }
 
 export async function resetDatabaseToSeed(): Promise<void> {
   await createTables();
-  await pool.query(`
-    TRUNCATE TABLE invoices, held_bills, customers, products, business_kpis, clients, notifications, store_settings RESTART IDENTITY CASCADE;
-  `);
+  await execRaw(
+    `TRUNCATE TABLE invoices, held_bills, customers, products, business_kpis, clients, notifications, store_settings RESTART IDENTITY CASCADE`,
+  );
   await seedDefaultUsers();
   await seedOperationalData();
 }

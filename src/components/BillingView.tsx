@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Barcode,
   CheckCircle2,
@@ -59,6 +59,7 @@ interface BillingViewProps {
   }) => Promise<void>;
   onRecallHeldBill: (held: HeldBill) => void;
   onDeleteHeldBill: (heldId: number) => Promise<void>;
+  onLookupBarcode: (barcode: string) => Promise<Product | null>;
   globalSearch: string;
 }
 
@@ -78,6 +79,7 @@ export const BillingView: React.FC<BillingViewProps> = ({
   onHoldBill,
   onRecallHeldBill,
   onDeleteHeldBill,
+  onLookupBarcode,
   globalSearch,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -90,6 +92,8 @@ export const BillingView: React.FC<BillingViewProps> = ({
   const [activeHeldId, setActiveHeldId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [scanMsg, setScanMsg] = useState<string | null>(null);
+  const barcodeRef = useRef<HTMLInputElement | null>(null);
+  const lastScanRef = useRef<{ code: string; at: number } | null>(null);
 
   const [lastInvoice, setLastInvoice] = useState<InvoiceRecord | null>(null);
   const [modalMode, setModalMode] = useState<'none' | 'tax' | 'thermal' | 'whatsapp'>('none');
@@ -137,27 +141,67 @@ export const BillingView: React.FC<BillingViewProps> = ({
     return { gross, totalDiscount, taxable, gstAmount, grandTotal };
   }, [cart, billDiscount, isGst]);
 
-  const handleBarcodeScan = (e: React.FormEvent) => {
-    e.preventDefault();
-    const code = barcodeInput.trim().toLowerCase();
+  useEffect(() => {
+    // Keep barcode input focused for USB scanner (keyboard wedge) usage.
+    const timer = window.setTimeout(() => barcodeRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    // Refocus after cart updates so repeated scans work continuously.
+    barcodeRef.current?.focus();
+  }, [cart.length]);
+
+  const handleBarcodeScan = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const raw = barcodeInput;
+    const code = raw.trim();
     if (!code) return;
-    const match = products.find(
-      (p) =>
-        p.barcode.toLowerCase() === code ||
-        p.sku.toLowerCase() === code ||
-        p.name.toLowerCase().includes(code),
-    );
-    if (!match) {
-      setScanMsg(`No item matching "${barcodeInput}"`);
+
+    // Guard against accidental double-submit from scanner Enter + key events.
+    const now = Date.now();
+    const last = lastScanRef.current;
+    if (last && last.code === code && now - last.at < 700) {
+      setBarcodeInput('');
       return;
     }
+    lastScanRef.current = { code, at: now };
+
+    const localExact = products.find(
+      (p) => p.barcode.trim() === code || p.sku.trim().toLowerCase() === code.toLowerCase(),
+    );
+
+    let match: Product | null = localExact ?? null;
+    if (!match) {
+      match = await onLookupBarcode(code);
+    }
+
+    if (!match) {
+      setScanMsg(`Product Not Found for barcode "${code}"`);
+      setBarcodeInput('');
+      barcodeRef.current?.focus();
+      return;
+    }
+
     if (match.stock <= 0) {
       setScanMsg(`${match.name} is out of stock.`);
+      setBarcodeInput('');
+      barcodeRef.current?.focus();
       return;
     }
+
+    const inCartQty = cart.find((c) => c.product.id === match!.id)?.qty ?? 0;
+    if (inCartQty >= match.stock) {
+      setScanMsg(`Stock limit reached for ${match.name} (Available: ${match.stock}).`);
+      setBarcodeInput('');
+      barcodeRef.current?.focus();
+      return;
+    }
+
     onAddToCart(match);
-    setScanMsg(`Scanned & added ${match.name}`);
+    setScanMsg(`Scanned: ${match.name} (${match.barcode}) added to bill.`);
     setBarcodeInput('');
+    barcodeRef.current?.focus();
   };
 
   const handleGenerateInvoice = async () => {
@@ -244,10 +288,20 @@ export const BillingView: React.FC<BillingViewProps> = ({
                 <div className="relative flex-1">
                   <Barcode className="w-4 h-4 text-indigo-600 absolute left-3.5 top-3" />
                   <input
+                    ref={barcodeRef}
                     type="text"
                     value={barcodeInput}
                     onChange={(e) => setBarcodeInput(e.target.value)}
-                    placeholder="Scan barcode or enter SKU (e.g., 8901030895123)"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === 'Tab') {
+                        if (barcodeInput.trim()) {
+                          e.preventDefault();
+                          void handleBarcodeScan();
+                        }
+                      }
+                    }}
+                    autoFocus
+                    placeholder="Scan barcode (USB scanner) / enter barcode or SKU"
                     className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-slate-200 bg-white text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
@@ -711,34 +765,36 @@ export const BillingView: React.FC<BillingViewProps> = ({
                   </div>
                 </div>
 
-                <div className="table-wrap">
-                  <table className="shopiq-table">
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>Description</th>
-                        <th>Qty</th>
-                        <th>Rate</th>
-                        <th>GST</th>
-                        <th>Total</th>
+              <div className="table-wrap">
+                <table className="shopiq-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Description</th>
+                      <th>Barcode/SKU</th>
+                      <th>Qty</th>
+                      <th>Rate</th>
+                      <th>GST</th>
+                      <th>Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lastInvoice.itemsJson.map((item, idx) => (
+                      <tr key={idx}>
+                        <td>{idx + 1}</td>
+                        <td className="font-semibold">{item.name}</td>
+                        <td className="font-mono text-[11px] text-slate-500">{item.sku}</td>
+                        <td className="tabular-nums">{item.qty}</td>
+                        <td className="tabular-nums">{formatINR(item.price)}</td>
+                        <td className="tabular-nums">{lastInvoice.isGst ? `${item.gst}%` : '0%'}</td>
+                        <td className="font-bold tabular-nums">
+                          {formatINR(item.price * item.qty * (1 - item.discount / 100))}
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {lastInvoice.itemsJson.map((item, idx) => (
-                        <tr key={idx}>
-                          <td>{idx + 1}</td>
-                          <td className="font-semibold">{item.name}</td>
-                          <td className="tabular-nums">{item.qty}</td>
-                          <td className="tabular-nums">{formatINR(item.price)}</td>
-                          <td className="tabular-nums">{lastInvoice.isGst ? `${item.gst}%` : '0%'}</td>
-                          <td className="font-bold tabular-nums">
-                            {formatINR(item.price * item.qty * (1 - item.discount / 100))}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
 
                 <div className="flex flex-col sm:flex-row justify-between gap-4 pt-3 border-t border-slate-200">
                   <div className="text-xs text-slate-600 max-w-sm">
