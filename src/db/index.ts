@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -13,12 +14,18 @@ import {
 } from '../shared/catalog.ts';
 import * as schema from './schema.ts';
 
-const PGDATA_DIR = path.resolve(process.cwd(), '.pgdata');
+const PGDATA_DIR = path.resolve(process.cwd(), process.env.PGLITE_DATA_DIR ?? '.pgdata-super_user');
 if (!fs.existsSync(PGDATA_DIR)) {
   fs.mkdirSync(PGDATA_DIR, { recursive: true });
 }
 
-export const pglite = new PGlite(PGDATA_DIR);
+export const PG_USERNAME = process.env.PGUSER ?? 'super_user';
+export const PG_DATABASE = process.env.PGDATABASE ?? 'postgres';
+
+export const pglite = new PGlite(PGDATA_DIR, {
+  username: PG_USERNAME,
+  database: PG_DATABASE,
+});
 export const db = drizzle(pglite, { schema });
 
 let initPromise: Promise<void> | null = null;
@@ -154,6 +161,16 @@ async function createTables(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_invoices_profile ON invoices(profile_key);
     CREATE INDEX IF NOT EXISTS idx_notifications_domain ON notifications(domain_key);
   `);
+}
+
+async function applyRolePassword(): Promise<void> {
+  const password = process.env.PGPASSWORD;
+  if (!password) {
+    return;
+  }
+  const role = PG_USERNAME.replace(/"/g, '""');
+  const escaped = password.replace(/'/g, "''");
+  await pglite.exec(`ALTER ROLE "${role}" WITH PASSWORD '${escaped}';`);
 }
 
 async function seedDefaultUsers(): Promise<void> {
@@ -342,6 +359,7 @@ export async function ensureSchemaAndSeed(): Promise<void> {
   if (!initPromise) {
     initPromise = (async () => {
       await createTables();
+      await applyRolePassword();
       await seedDefaultUsers();
       const existingProducts = await db.select({ total: count() }).from(schema.products);
       if ((existingProducts[0]?.total ?? 0) === 0) {
