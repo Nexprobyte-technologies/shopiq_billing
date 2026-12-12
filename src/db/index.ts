@@ -1,9 +1,7 @@
 import 'dotenv/config';
-import fs from 'node:fs';
-import path from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
 import { count, eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/pglite';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import { hashPassword } from '../lib/auth.ts';
 import {
   BUSINESS_DOMAINS,
@@ -14,19 +12,24 @@ import {
 } from '../shared/catalog.ts';
 import * as schema from './schema.ts';
 
-const PGDATA_DIR = path.resolve(process.cwd(), process.env.PGLITE_DATA_DIR ?? '.pgdata-super_user');
-if (!fs.existsSync(PGDATA_DIR)) {
-  fs.mkdirSync(PGDATA_DIR, { recursive: true });
-}
+export const PG_HOST = process.env.PGHOST ?? 'localhost';
+export const PG_PORT = Number(process.env.PGPORT) || 5432;
+export const PG_DATABASE = process.env.PGDATABASE ?? 'billing_2_postgres';
+export const PG_USERNAME = process.env.PGUSER ?? 'billing_2_super_user';
 
-export const PG_USERNAME = process.env.PGUSER ?? 'super_user';
-export const PG_DATABASE = process.env.PGDATABASE ?? 'postgres';
+export const pool = new Pool(
+  process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL }
+    : {
+        host: PG_HOST,
+        port: PG_PORT,
+        database: PG_DATABASE,
+        user: PG_USERNAME,
+        password: process.env.PGPASSWORD,
+      },
+);
 
-export const pglite = new PGlite(PGDATA_DIR, {
-  username: PG_USERNAME,
-  database: PG_DATABASE,
-});
-export const db = drizzle(pglite, { schema });
+export const db = drizzle(pool, { schema });
 
 let initPromise: Promise<void> | null = null;
 
@@ -39,7 +42,7 @@ function parseSeedDateToIso(dateStr: string): string {
 }
 
 async function createTables(): Promise<void> {
-  await pglite.exec(`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
@@ -163,19 +166,9 @@ async function createTables(): Promise<void> {
   `);
 }
 
-async function applyRolePassword(): Promise<void> {
-  const password = process.env.PGPASSWORD;
-  if (!password) {
-    return;
-  }
-  const role = PG_USERNAME.replace(/"/g, '""');
-  const escaped = password.replace(/'/g, "''");
-  await pglite.exec(`ALTER ROLE "${role}" WITH PASSWORD '${escaped}';`);
-}
-
 async function seedDefaultUsers(): Promise<void> {
   const existingUsers = await db.select({ total: count() }).from(schema.users);
-  if ((existingUsers[0]?.total ?? 0) === 0) {
+  if (Number(existingUsers[0]?.total ?? 0) === 0) {
     await db.insert(schema.users).values([
       {
         email: 'demo@shopiq.com',
@@ -359,10 +352,9 @@ export async function ensureSchemaAndSeed(): Promise<void> {
   if (!initPromise) {
     initPromise = (async () => {
       await createTables();
-      await applyRolePassword();
       await seedDefaultUsers();
       const existingProducts = await db.select({ total: count() }).from(schema.products);
-      if ((existingProducts[0]?.total ?? 0) === 0) {
+      if (Number(existingProducts[0]?.total ?? 0) === 0) {
         await seedOperationalData();
       }
     })().catch((err) => {
@@ -375,7 +367,7 @@ export async function ensureSchemaAndSeed(): Promise<void> {
 
 export async function resetDatabaseToSeed(): Promise<void> {
   await createTables();
-  await pglite.exec(`
+  await pool.query(`
     TRUNCATE TABLE invoices, held_bills, customers, products, business_kpis, clients, notifications, store_settings RESTART IDENTITY CASCADE;
   `);
   await seedDefaultUsers();
