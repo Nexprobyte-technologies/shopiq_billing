@@ -1,0 +1,6 @@
+{
+  "name": "ShopiQ Billing Software",
+  "description": "Full-stack GST billing, inventory, customer credit, and multi-business POS platform with PostgreSQL persistence, authentication, and real-time WebSocket updates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

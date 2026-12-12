@@ -1,0 +1,1210 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import dotenv from 'dotenv';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import express from 'express';
+import { createServer as createViteServer } from 'vite';
+import { WebSocket, WebSocketServer } from 'ws';
+import { db, ensureSchemaAndSeed, getUserByEmail, resetDatabaseToSeed } from './src/db/index.ts';
+import * as schema from './src/db/schema.ts';
+import {
+  hashPassword,
+  requireAuth,
+  requireSuperAdmin,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+  type SessionUser,
+  type UserRole,
+} from './src/lib/auth.ts';
+import {
+  BUSINESS_DOMAINS,
+  formatIsoDate,
+  formatShortDate,
+} from './src/shared/catalog.ts';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+function getDomainDef(domainKey: string) {
+  return BUSINESS_DOMAINS.find((d) => d.key === domainKey) ?? BUSINESS_DOMAINS[0];
+}
+
+interface AuthedSocket extends WebSocket {
+  user?: SessionUser;
+  isAlive?: boolean;
+}
+
+const activeSockets = new Set<AuthedSocket>();
+
+function broadcastRealtime(event: string, payload: Record<string, unknown> = {}) {
+  const message = JSON.stringify({
+    event,
+    payload,
+    timestamp: Date.now(),
+    activeConnections: activeSockets.size,
+  });
+  for (const ws of activeSockets) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(message);
+    }
+  }
+}
+
+async function fetchBootstrapData(domainKey: string) {
+  const domainDef = getDomainDef(domainKey);
+  const profileKey = domainDef.profile;
+
+  const [
+    productRows,
+    customerRows,
+    invoiceRows,
+    heldBillRows,
+    kpiRows,
+    notificationRows,
+    settingRows,
+    clientRows,
+  ] = await Promise.all([
+    db
+      .select()
+      .from(schema.products)
+      .where(eq(schema.products.domainKey, domainDef.key))
+      .orderBy(schema.products.id),
+    db
+      .select()
+      .from(schema.customers)
+      .where(eq(schema.customers.profileKey, profileKey))
+      .orderBy(schema.customers.id),
+    db
+      .select()
+      .from(schema.invoices)
+      .where(eq(schema.invoices.profileKey, profileKey))
+      .orderBy(desc(schema.invoices.id))
+      .limit(200),
+    db
+      .select()
+      .from(schema.heldBills)
+      .where(eq(schema.heldBills.domainKey, domainDef.key))
+      .orderBy(desc(schema.heldBills.id)),
+    db
+      .select()
+      .from(schema.businessKpis)
+      .where(eq(schema.businessKpis.profileKey, profileKey))
+      .limit(1),
+    db
+      .select()
+      .from(schema.notifications)
+      .where(eq(schema.notifications.domainKey, domainDef.key))
+      .orderBy(desc(schema.notifications.id))
+      .limit(40),
+    db
+      .select()
+      .from(schema.storeSettings)
+      .where(eq(schema.storeSettings.domainKey, domainDef.key))
+      .limit(1),
+    db.select().from(schema.clients).orderBy(schema.clients.id),
+  ]);
+
+  const customersWithHistory = customerRows.map((c) => {
+    const history = invoiceRows
+      .filter((inv) => inv.customerId === c.id)
+      .map((inv) => ({
+        date: inv.dateLabel,
+        inv: inv.invoiceNo,
+        amount: inv.total,
+        status: inv.status as 'Paid' | 'Credit',
+      }));
+    return {
+      ...c,
+      history,
+    };
+  });
+
+  const kpi = kpiRows[0] ?? {
+    profileKey,
+    todaySales: 0,
+    monthlySales: 0,
+    totalRevenue: 0,
+    totalProducts: productRows.length,
+    totalCustomers: customerRows.length,
+    pendingPayments: 0,
+    seriesJson: [0, 0, 0, 0, 0, 0, 0],
+  };
+
+  const settings = settingRows[0] ?? {
+    domainKey: domainDef.key,
+    shopName: domainDef.name,
+    gstDefault: true,
+    thermalDefault: false,
+    lowStockAlert: 10,
+    whatsapp: true,
+    autoBackup: true,
+  };
+
+  return {
+    domainKey: domainDef.key,
+    profileKey,
+    products: productRows,
+    customers: customersWithHistory,
+    invoices: invoiceRows,
+    heldBills: heldBillRows,
+    kpi,
+    notifications: notificationRows,
+    settings,
+    clients: clientRows,
+    activeConnections: activeSockets.size,
+  };
+}
+
+async function startServer() {
+  await ensureSchemaAndSeed();
+
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, database: 'postgresql', activeConnections: activeSockets.size });
+  });
+
+  // --- Authentication ---
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const email = String(req.body?.email ?? '').trim().toLowerCase();
+      const password = String(req.body?.password ?? '');
+      if (!email || !password) {
+        res.status(400).json({ error: 'Email and password are required.' });
+        return;
+      }
+
+      const user = await getUserByEmail(email);
+      if (!user || !verifyPassword(password, user.passwordHash)) {
+        res.status(401).json({ error: 'Invalid email or password.' });
+        return;
+      }
+
+      const sessionUser = {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role as UserRole,
+        profile: user.profile,
+      };
+      const token = signSessionToken(sessionUser);
+      res.json({ token, user: sessionUser });
+    } catch (err) {
+      console.error('Login error:', err);
+      res.status(500).json({ error: 'Authentication service error.' });
+    }
+  });
+
+  app.post('/api/auth/register', async (req, res) => {
+    try {
+      const name = String(req.body?.name ?? '').trim();
+      const email = String(req.body?.email ?? '').trim().toLowerCase();
+      const password = String(req.body?.password ?? '');
+      const requestedRole = String(req.body?.role ?? 'Store Owner');
+      const profileRaw = String(req.body?.profile ?? 'supermarket');
+
+      if (!name || !email || password.length < 6) {
+        res
+          .status(400)
+          .json({ error: 'Name, valid email, and password (min 6 chars) are required.' });
+        return;
+      }
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+
+      const existing = await getUserByEmail(email);
+      if (existing) {
+        res.status(409).json({ error: 'An account with this email already exists.' });
+        return;
+      }
+
+      // Prevent privilege escalation during self-registration
+      const safeRole: UserRole = requestedRole === 'Cashier' ? 'Cashier' : 'Store Owner';
+      const safeProfile =
+        profileRaw === 'pharmacy' || profileRaw === 'textile' ? profileRaw : 'supermarket';
+
+      const [created] = await db
+        .insert(schema.users)
+        .values({
+          email,
+          passwordHash: hashPassword(password),
+          name,
+          role: safeRole,
+          profile: safeProfile,
+        })
+        .returning();
+
+      const sessionUser = {
+        id: created.id,
+        email: created.email,
+        name: created.name,
+        role: created.role as UserRole,
+        profile: created.profile,
+      };
+      const token = signSessionToken(sessionUser);
+      res.status(201).json({ token, user: sessionUser });
+    } catch (err) {
+      console.error('Register error:', err);
+      res.status(500).json({ error: 'Could not create account.' });
+    }
+  });
+
+  app.get('/api/auth/me', requireAuth, (req, res) => {
+    res.json({ user: req.user });
+  });
+
+  // --- Bootstrap ---
+  app.get('/api/bootstrap', requireAuth, async (req, res) => {
+    try {
+      const domain = String(req.query.domain ?? 'supermarket');
+      const data = await fetchBootstrapData(domain);
+      res.json(data);
+    } catch (err) {
+      console.error('Bootstrap error:', err);
+      res.status(500).json({ error: 'Failed to load workspace data from PostgreSQL.' });
+    }
+  });
+
+  // --- Products & Inventory ---
+  app.post('/api/products', requireAuth, async (req, res) => {
+    try {
+      const domainKey = getDomainDef(String(req.body?.domainKey ?? 'supermarket')).key;
+      const profileKey = getDomainDef(domainKey).profile;
+      const name = String(req.body?.name ?? '').trim();
+      const category = String(req.body?.category ?? 'General').trim() || 'General';
+      const price = Number(req.body?.price);
+      const gst = Number(req.body?.gst ?? 5);
+      const stock = Math.max(0, Math.floor(Number(req.body?.stock ?? 0)));
+      const barcodeInput = String(req.body?.barcode ?? '').trim();
+
+      if (!name || !Number.isFinite(price) || price <= 0) {
+        res.status(400).json({ error: 'Valid product name and positive price are required.' });
+        return;
+      }
+
+      const sku = `${domainKey.slice(0, 2).toUpperCase()}${Date.now().toString().slice(-6)}`;
+      const barcode = barcodeInput || `890103${Math.floor(1000000 + Math.random() * 8999999)}`;
+
+      const created = await db.transaction(async (tx) => {
+        const [prod] = await tx
+          .insert(schema.products)
+          .values({
+            sku,
+            domainKey,
+            name,
+            category,
+            price: Number(price.toFixed(2)),
+            gst: Number.isFinite(gst) ? gst : 5,
+            stock,
+            barcode,
+            sold: 0,
+          })
+          .returning();
+
+        await tx
+          .update(schema.businessKpis)
+          .set({
+            totalProducts: sql`${schema.businessKpis.totalProducts} + 1`,
+          })
+          .where(eq(schema.businessKpis.profileKey, profileKey));
+
+        await tx.insert(schema.notifications).values({
+          domainKey,
+          title: 'Product Added',
+          detail: `${name} (${stock} units @ ₹${price}) added to inventory.`,
+          icon: 'stock',
+          isRead: false,
+          timeLabel: 'Just now',
+        });
+
+        return prod;
+      });
+
+      broadcastRealtime('product:created', { domainKey, product: created });
+      res.status(201).json(created);
+    } catch (err) {
+      console.error('Create product error:', err);
+      res.status(500).json({ error: 'Failed to save product.' });
+    }
+  });
+
+  app.patch('/api/products/:id/stock', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const delta = Number(req.body?.delta);
+      if (!Number.isInteger(id) || !Number.isFinite(delta)) {
+        res.status(400).json({ error: 'Invalid product ID or stock delta.' });
+        return;
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        const existingRows = await tx
+          .select()
+          .from(schema.products)
+          .where(eq(schema.products.id, id))
+          .limit(1);
+        const existing = existingRows[0];
+        if (!existing) return null;
+
+        const nextStock = Math.max(0, existing.stock + Math.trunc(delta));
+        const [prod] = await tx
+          .update(schema.products)
+          .set({ stock: nextStock })
+          .where(eq(schema.products.id, id))
+          .returning();
+
+        const [setting] = await tx
+          .select()
+          .from(schema.storeSettings)
+          .where(eq(schema.storeSettings.domainKey, existing.domainKey))
+          .limit(1);
+        const threshold = setting?.lowStockAlert ?? 10;
+
+        if (nextStock <= threshold && existing.stock > threshold) {
+          await tx.insert(schema.notifications).values({
+            domainKey: existing.domainKey,
+            title: 'Low Stock Alert',
+            detail: `${existing.name} dropped to ${nextStock} units.`,
+            icon: 'alert',
+            isRead: false,
+            timeLabel: 'Just now',
+          });
+        }
+        return prod;
+      });
+
+      if (!updated) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+
+      broadcastRealtime('product:updated', { domainKey: updated.domainKey, product: updated });
+      res.json(updated);
+    } catch (err) {
+      console.error('Update stock error:', err);
+      res.status(500).json({ error: 'Failed to update stock.' });
+    }
+  });
+
+  app.post('/api/products/import', requireAuth, async (req, res) => {
+    try {
+      const domainKey = getDomainDef(String(req.body?.domainKey ?? 'supermarket')).key;
+      const profileKey = getDomainDef(domainKey).profile;
+      const items = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (items.length === 0) {
+        res.status(400).json({ error: 'Provide at least one product row to import.' });
+        return;
+      }
+
+      const result = await db.transaction(async (tx) => {
+        const existingList = await tx
+          .select()
+          .from(schema.products)
+          .where(eq(schema.products.domainKey, domainKey));
+
+        let createdCount = 0;
+        let updatedCount = 0;
+        let idx = 0;
+
+        for (const raw of items) {
+          idx += 1;
+          const name = String(raw?.name ?? '').trim();
+          const price = Number(raw?.price);
+          const stock = Math.max(0, Math.floor(Number(raw?.stock ?? 0)));
+          const gst = Number.isFinite(Number(raw?.gst)) ? Number(raw.gst) : 5;
+          const category = String(raw?.category ?? 'Imported').trim() || 'Imported';
+          const barcode = String(raw?.barcode ?? '').trim();
+
+          if (!name || !Number.isFinite(price) || price <= 0) continue;
+
+          const matched = existingList.find(
+            (p) =>
+              p.name.toLowerCase() === name.toLowerCase() ||
+              (barcode && p.barcode === barcode),
+          );
+
+          if (matched) {
+            await tx
+              .update(schema.products)
+              .set({
+                stock: matched.stock + stock,
+                price: Number(price.toFixed(2)),
+                gst,
+              })
+              .where(eq(schema.products.id, matched.id));
+            updatedCount += 1;
+          } else {
+            const sku = `IMP${Date.now().toString().slice(-5)}${idx}`;
+            await tx.insert(schema.products).values({
+              sku,
+              domainKey,
+              name,
+              category,
+              price: Number(price.toFixed(2)),
+              gst,
+              stock,
+              barcode: barcode || `890109${Math.floor(1000000 + Math.random() * 8999999)}`,
+              sold: 0,
+            });
+            createdCount += 1;
+          }
+        }
+
+        if (createdCount > 0) {
+          await tx
+            .update(schema.businessKpis)
+            .set({
+              totalProducts: sql`${schema.businessKpis.totalProducts} + ${createdCount}`,
+            })
+            .where(eq(schema.businessKpis.profileKey, profileKey));
+        }
+
+        await tx.insert(schema.notifications).values({
+          domainKey,
+          title: 'Purchase Invoice Imported',
+          detail: `${createdCount} new items added and ${updatedCount} existing items restocked.`,
+          icon: 'stock',
+          isRead: false,
+          timeLabel: 'Just now',
+        });
+
+        return { createdCount, updatedCount };
+      });
+
+      broadcastRealtime('products:imported', { domainKey, ...result });
+      res.status(201).json(result);
+    } catch (err) {
+      console.error('Import invoice error:', err);
+      res.status(500).json({ error: 'Failed to import invoice items.' });
+    }
+  });
+
+  // --- POS Billing & Invoices ---
+  app.post('/api/invoices', requireAuth, async (req, res) => {
+    try {
+      const domainDef = getDomainDef(String(req.body?.domainKey ?? 'supermarket'));
+      const domainKey = domainDef.key;
+      const profileKey = domainDef.profile;
+      const isGst = Boolean(req.body?.isGst ?? true);
+      const billDiscountPct = Math.min(90, Math.max(0, Number(req.body?.billDiscount ?? 0)));
+      const paymentMethod = String(req.body?.paymentMethod ?? 'Cash');
+      const customerIdRaw = req.body?.customerId ? Number(req.body.customerId) : null;
+      const heldBillId = req.body?.heldBillId ? Number(req.body.heldBillId) : null;
+      const cartItems = Array.isArray(req.body?.items) ? req.body.items : [];
+
+      if (cartItems.length === 0) {
+        res.status(400).json({ error: 'Cart cannot be empty when generating an invoice.' });
+        return;
+      }
+
+      const createdInvoice = await db.transaction(async (tx) => {
+        const productRows = await tx
+          .select()
+          .from(schema.products)
+          .where(eq(schema.products.domainKey, domainKey));
+        const prodMap = new Map(productRows.map((p) => [p.id, p]));
+
+        let subtotal = 0;
+        let itemDiscountSum = 0;
+        const resolvedItems: schema.InvoiceItemPayload[] = [];
+
+        for (const item of cartItems) {
+          const prodId = Number(item?.productId);
+          const qty = Math.max(1, Math.floor(Number(item?.qty ?? 1)));
+          const discPct = Math.min(90, Math.max(0, Number(item?.discount ?? 0)));
+          const prod = prodMap.get(prodId);
+          if (!prod) {
+            throw new Error(`Product ID ${prodId} not found in ${domainDef.name}`);
+          }
+          if (prod.stock < qty) {
+            throw new Error(`Insufficient stock for ${prod.name} (Available: ${prod.stock})`);
+          }
+          const lineGross = prod.price * qty;
+          const lineDisc = lineGross * (discPct / 100);
+          subtotal += lineGross;
+          itemDiscountSum += lineDisc;
+
+          resolvedItems.push({
+            sku: prod.sku,
+            name: prod.name,
+            category: prod.category,
+            price: prod.price,
+            gst: prod.gst,
+            qty,
+            discount: discPct,
+          });
+        }
+
+        const afterItemDiscount = subtotal - itemDiscountSum;
+        const billDiscountAmt = afterItemDiscount * (billDiscountPct / 100);
+        const totalDiscount = itemDiscountSum + billDiscountAmt;
+        const taxableBase = Math.max(0, subtotal - totalDiscount);
+
+        let tax = 0;
+        if (isGst && subtotal > 0) {
+          for (const li of resolvedItems) {
+            const lineGross = li.price * li.qty;
+            const lineAfterItem = lineGross * (1 - li.discount / 100);
+            const lineAfterBill = lineAfterItem * (1 - billDiscountPct / 100);
+            tax += lineAfterBill * (li.gst / 100);
+          }
+        }
+
+        const finalSubtotal = Number(taxableBase.toFixed(2));
+        const finalDiscount = Number(totalDiscount.toFixed(2));
+        const finalTax = Number(tax.toFixed(2));
+        const finalTotal = Number((finalSubtotal + finalTax).toFixed(2));
+
+        let customerName = 'Walk-in Customer';
+        let customerPhone = '';
+        let linkedCustomerId: number | null = null;
+
+        if (customerIdRaw && Number.isInteger(customerIdRaw)) {
+          const [cust] = await tx
+            .select()
+            .from(schema.customers)
+            .where(eq(schema.customers.id, customerIdRaw))
+            .limit(1);
+          if (cust) {
+            customerName = cust.name;
+            customerPhone = cust.phone;
+            linkedCustomerId = cust.id;
+            const isCredit = paymentMethod === 'Credit';
+            await tx
+              .update(schema.customers)
+              .set({
+                total: Number((cust.total + finalTotal).toFixed(2)),
+                outstanding: isCredit
+                  ? Number((cust.outstanding + finalTotal).toFixed(2))
+                  : cust.outstanding,
+              })
+              .where(eq(schema.customers.id, cust.id));
+          }
+        }
+
+        const [{ maxId }] = await tx
+          .select({ maxId: sql<number>`COALESCE(MAX(${schema.invoices.id}), 0)` })
+          .from(schema.invoices);
+        const invoiceNo = `INV-${5600 + Number(maxId) + 1}`;
+
+        const [inv] = await tx
+          .insert(schema.invoices)
+          .values({
+            invoiceNo,
+            domainKey,
+            profileKey,
+            customerId: linkedCustomerId,
+            customerName,
+            customerPhone,
+            subtotal: finalSubtotal,
+            discount: finalDiscount,
+            tax: finalTax,
+            total: finalTotal,
+            paymentMethod,
+            isGst,
+            status: paymentMethod === 'Credit' ? 'Credit' : 'Paid',
+            itemsJson: resolvedItems,
+            dateLabel: formatShortDate(),
+            isoDate: formatIsoDate(),
+            createdBy: req.user?.email ?? 'demo@shopiq.com',
+          })
+          .returning();
+
+        // Decrement stock & increment sold
+        const [setting] = await tx
+          .select()
+          .from(schema.storeSettings)
+          .where(eq(schema.storeSettings.domainKey, domainKey))
+          .limit(1);
+        const alertThreshold = setting?.lowStockAlert ?? 10;
+
+        for (const item of cartItems) {
+          const prodId = Number(item.productId);
+          const qty = Math.max(1, Math.floor(Number(item.qty ?? 1)));
+          const prod = prodMap.get(prodId)!;
+          const nextStock = Math.max(0, prod.stock - qty);
+
+          await tx
+            .update(schema.products)
+            .set({
+              stock: nextStock,
+              sold: prod.sold + qty,
+            })
+            .where(eq(schema.products.id, prod.id));
+
+          if (nextStock <= alertThreshold && prod.stock > alertThreshold) {
+            await tx.insert(schema.notifications).values({
+              domainKey,
+              title: 'Low Stock Alert',
+              detail: `${prod.name} now has ${nextStock} units remaining.`,
+              icon: 'alert',
+              isRead: false,
+              timeLabel: 'Just now',
+            });
+          }
+        }
+
+        // Update KPI aggregates
+        const [kpiRow] = await tx
+          .select()
+          .from(schema.businessKpis)
+          .where(eq(schema.businessKpis.profileKey, profileKey))
+          .limit(1);
+
+        if (kpiRow) {
+          const series = Array.isArray(kpiRow.seriesJson) ? [...kpiRow.seriesJson] : [0, 0, 0, 0, 0, 0, 0];
+          series[series.length - 1] = Number(((series[series.length - 1] ?? 0) + finalTotal).toFixed(2));
+          await tx
+            .update(schema.businessKpis)
+            .set({
+              todaySales: Number((kpiRow.todaySales + finalTotal).toFixed(2)),
+              monthlySales: Number((kpiRow.monthlySales + finalTotal).toFixed(2)),
+              totalRevenue: Number((kpiRow.totalRevenue + finalTotal).toFixed(2)),
+              pendingPayments:
+                paymentMethod === 'Credit'
+                  ? Number((kpiRow.pendingPayments + finalTotal).toFixed(2))
+                  : kpiRow.pendingPayments,
+              seriesJson: series,
+            })
+            .where(eq(schema.businessKpis.profileKey, profileKey));
+        }
+
+        await tx.insert(schema.notifications).values({
+          domainKey,
+          title: `Invoice ${invoiceNo} Generated`,
+          detail: `${customerName} • ₹${Math.round(finalTotal).toLocaleString('en-IN')} (${paymentMethod})`,
+          icon: 'bill',
+          isRead: false,
+          timeLabel: 'Just now',
+        });
+
+        if (heldBillId && Number.isInteger(heldBillId)) {
+          await tx.delete(schema.heldBills).where(eq(schema.heldBills.id, heldBillId));
+        }
+
+        return inv;
+      });
+
+      broadcastRealtime('invoice:created', {
+        domainKey,
+        profileKey,
+        invoice: createdInvoice,
+      });
+      res.status(201).json(createdInvoice);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Checkout failed.';
+      console.error('Create invoice error:', err);
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  // --- Hold / Recall Bills ---
+  app.post('/api/held-bills', requireAuth, async (req, res) => {
+    try {
+      const domainKey = getDomainDef(String(req.body?.domainKey ?? 'supermarket')).key;
+      const customerName = String(req.body?.customerName ?? 'Walk-in Customer').trim() || 'Walk-in Customer';
+      const isGst = Boolean(req.body?.isGst ?? true);
+      const billDiscount = Math.max(0, Number(req.body?.billDiscount ?? 0));
+      const paymentMethod = String(req.body?.paymentMethod ?? 'Cash');
+      const itemsJson = Array.isArray(req.body?.itemsJson) ? req.body.itemsJson : [];
+
+      if (itemsJson.length === 0) {
+        res.status(400).json({ error: 'Cannot hold an empty cart.' });
+        return;
+      }
+
+      const [held] = await db
+        .insert(schema.heldBills)
+        .values({
+          domainKey,
+          customerName,
+          isGst,
+          billDiscount,
+          paymentMethod,
+          itemsJson,
+        })
+        .returning();
+
+      broadcastRealtime('held_bill:created', { domainKey, heldBill: held });
+      res.status(201).json(held);
+    } catch (err) {
+      console.error('Hold bill error:', err);
+      res.status(500).json({ error: 'Failed to hold bill.' });
+    }
+  });
+
+  app.delete('/api/held-bills/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'Invalid held bill ID.' });
+        return;
+      }
+      const [deleted] = await db
+        .delete(schema.heldBills)
+        .where(eq(schema.heldBills.id, id))
+        .returning();
+      if (deleted) {
+        broadcastRealtime('held_bill:deleted', { domainKey: deleted.domainKey, id });
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete held bill error:', err);
+      res.status(500).json({ error: 'Failed to remove held bill.' });
+    }
+  });
+
+  // --- Customers ---
+  app.post('/api/customers', requireAuth, async (req, res) => {
+    try {
+      const domainDef = getDomainDef(String(req.body?.domainKey ?? 'supermarket'));
+      const profileKey = domainDef.profile;
+      const name = String(req.body?.name ?? '').trim();
+      const phone = String(req.body?.phone ?? '').trim();
+      const area = String(req.body?.area ?? 'Coimbatore').trim() || 'Coimbatore';
+      const creditLimit = Math.max(0, Number(req.body?.creditLimit ?? 5000));
+
+      if (!name || !phone) {
+        res.status(400).json({ error: 'Customer name and phone number are required.' });
+        return;
+      }
+
+      const code = `C${Date.now().toString().slice(-6)}`;
+      const created = await db.transaction(async (tx) => {
+        const [cust] = await tx
+          .insert(schema.customers)
+          .values({
+            code,
+            profileKey,
+            name,
+            phone,
+            area,
+            total: 0,
+            outstanding: 0,
+            creditLimit,
+          })
+          .returning();
+
+        await tx
+          .update(schema.businessKpis)
+          .set({
+            totalCustomers: sql`${schema.businessKpis.totalCustomers} + 1`,
+          })
+          .where(eq(schema.businessKpis.profileKey, profileKey));
+
+        await tx.insert(schema.notifications).values({
+          domainKey: domainDef.key,
+          title: 'New Customer Added',
+          detail: `${name} (${area}) registered with ₹${creditLimit.toLocaleString('en-IN')} credit limit.`,
+          icon: 'customer',
+          isRead: false,
+          timeLabel: 'Just now',
+        });
+
+        return { ...cust, history: [] };
+      });
+
+      broadcastRealtime('customer:created', { profileKey, customer: created });
+      res.status(201).json(created);
+    } catch (err) {
+      console.error('Create customer error:', err);
+      res.status(500).json({ error: 'Failed to create customer.' });
+    }
+  });
+
+  app.post('/api/customers/:id/payment', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const amount = Number(req.body?.amount);
+      const domainKey = getDomainDef(String(req.body?.domainKey ?? 'supermarket')).key;
+      if (!Number.isInteger(id) || !Number.isFinite(amount) || amount <= 0) {
+        res.status(400).json({ error: 'Valid customer ID and payment amount are required.' });
+        return;
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        const [cust] = await tx
+          .select()
+          .from(schema.customers)
+          .where(eq(schema.customers.id, id))
+          .limit(1);
+        if (!cust) return null;
+
+        const applied = Math.min(cust.outstanding, amount);
+        const nextOutstanding = Number(Math.max(0, cust.outstanding - applied).toFixed(2));
+        const [nextCust] = await tx
+          .update(schema.customers)
+          .set({ outstanding: nextOutstanding })
+          .where(eq(schema.customers.id, id))
+          .returning();
+
+        await tx
+          .update(schema.businessKpis)
+          .set({
+            pendingPayments: sql`GREATEST(0, ${schema.businessKpis.pendingPayments} - ${applied})`,
+          })
+          .where(eq(schema.businessKpis.profileKey, cust.profileKey));
+
+        await tx.insert(schema.notifications).values({
+          domainKey,
+          title: 'Credit Payment Recorded',
+          detail: `Received ₹${Math.round(applied).toLocaleString('en-IN')} from ${cust.name}.`,
+          icon: 'credit',
+          isRead: false,
+          timeLabel: 'Just now',
+        });
+
+        return nextCust;
+      });
+
+      if (!updated) {
+        res.status(404).json({ error: 'Customer not found.' });
+        return;
+      }
+
+      broadcastRealtime('customer:updated', { profileKey: updated.profileKey, customer: updated });
+      res.json(updated);
+    } catch (err) {
+      console.error('Record payment error:', err);
+      res.status(500).json({ error: 'Failed to record payment.' });
+    }
+  });
+
+  app.patch('/api/customers/:id/limit', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const creditLimit = Number(req.body?.creditLimit);
+      if (!Number.isInteger(id) || !Number.isFinite(creditLimit) || creditLimit < 0) {
+        res.status(400).json({ error: 'Valid customer ID and non-negative limit required.' });
+        return;
+      }
+
+      const [updated] = await db
+        .update(schema.customers)
+        .set({ creditLimit })
+        .where(eq(schema.customers.id, id))
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'Customer not found.' });
+        return;
+      }
+
+      broadcastRealtime('customer:updated', { profileKey: updated.profileKey, customer: updated });
+      res.json(updated);
+    } catch (err) {
+      console.error('Update credit limit error:', err);
+      res.status(500).json({ error: 'Failed to update credit limit.' });
+    }
+  });
+
+  // --- Notifications ---
+  app.post('/api/notifications/read-all', requireAuth, async (req, res) => {
+    try {
+      const domainKey = getDomainDef(String(req.body?.domainKey ?? 'supermarket')).key;
+      await db
+        .update(schema.notifications)
+        .set({ isRead: true })
+        .where(eq(schema.notifications.domainKey, domainKey));
+      broadcastRealtime('notification:read', { domainKey, all: true });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Read all notifications error:', err);
+      res.status(500).json({ error: 'Failed to update notifications.' });
+    }
+  });
+
+  app.patch('/api/notifications/:id/read', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'Invalid notification ID.' });
+        return;
+      }
+      const [updated] = await db
+        .update(schema.notifications)
+        .set({ isRead: true })
+        .where(eq(schema.notifications.id, id))
+        .returning();
+      if (updated) {
+        broadcastRealtime('notification:read', { domainKey: updated.domainKey, id });
+      }
+      res.json(updated ?? { ok: true });
+    } catch (err) {
+      console.error('Read notification error:', err);
+      res.status(500).json({ error: 'Failed to mark notification read.' });
+    }
+  });
+
+  // --- Settings ---
+  app.patch('/api/settings', requireAuth, async (req, res) => {
+    try {
+      const domainDef = getDomainDef(String(req.body?.domainKey ?? 'supermarket'));
+      const domainKey = domainDef.key;
+      const shopName = String(req.body?.shopName ?? domainDef.name).trim() || domainDef.name;
+      const gstDefault = Boolean(req.body?.gstDefault ?? true);
+      const thermalDefault = Boolean(req.body?.thermalDefault ?? false);
+      const lowStockAlert = Math.max(1, Math.floor(Number(req.body?.lowStockAlert ?? 10)));
+      const whatsapp = Boolean(req.body?.whatsapp ?? true);
+      const autoBackup = Boolean(req.body?.autoBackup ?? true);
+
+      const existing = await db
+        .select()
+        .from(schema.storeSettings)
+        .where(eq(schema.storeSettings.domainKey, domainKey))
+        .limit(1);
+
+      let saved;
+      if (existing[0]) {
+        const [updated] = await db
+          .update(schema.storeSettings)
+          .set({
+            shopName,
+            gstDefault,
+            thermalDefault,
+            lowStockAlert,
+            whatsapp,
+            autoBackup,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.storeSettings.domainKey, domainKey))
+          .returning();
+        saved = updated;
+      } else {
+        const [inserted] = await db
+          .insert(schema.storeSettings)
+          .values({
+            domainKey,
+            shopName,
+            gstDefault,
+            thermalDefault,
+            lowStockAlert,
+            whatsapp,
+            autoBackup,
+          })
+          .returning();
+        saved = inserted;
+      }
+
+      broadcastRealtime('settings:updated', { domainKey, settings: saved });
+      res.json(saved);
+    } catch (err) {
+      console.error('Update settings error:', err);
+      res.status(500).json({ error: 'Failed to update store settings.' });
+    }
+  });
+
+  // --- Super Admin Client Management ---
+  app.post('/api/clients', requireAuth, requireSuperAdmin, async (req, res) => {
+    try {
+      const business = String(req.body?.business ?? '').trim();
+      const owner = String(req.body?.owner ?? '').trim();
+      const businessType = String(req.body?.businessType ?? 'Supermarket').trim() || 'Supermarket';
+      const domain = String(req.body?.domain ?? '').trim();
+      const login = String(req.body?.login ?? '').trim().toLowerCase();
+      const statusRaw = String(req.body?.status ?? 'Active');
+      const status =
+        statusRaw === 'Trial' || statusRaw === 'Inactive' ? statusRaw : 'Active';
+
+      if (!business || !owner || !domain || !login) {
+        res.status(400).json({ error: 'Business, owner, domain, and login ID are required.' });
+        return;
+      }
+
+      const code = `CL${Date.now().toString().slice(-5)}`;
+      const [created] = await db
+        .insert(schema.clients)
+        .values({
+          code,
+          business,
+          owner,
+          businessType,
+          domain,
+          login,
+          status,
+        })
+        .returning();
+
+      broadcastRealtime('client:created', { client: created });
+      res.status(201).json(created);
+    } catch (err) {
+      console.error('Create client error:', err);
+      res.status(500).json({ error: 'Failed to add client.' });
+    }
+  });
+
+  app.patch('/api/clients/:id', requireAuth, requireSuperAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'Invalid client ID.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(schema.clients)
+        .where(eq(schema.clients.id, id))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Client not found.' });
+        return;
+      }
+
+      const status = req.body?.status ? String(req.body.status) : existing.status;
+      const business = req.body?.business ? String(req.body.business).trim() : existing.business;
+      const owner = req.body?.owner ? String(req.body.owner).trim() : existing.owner;
+      const businessType = req.body?.businessType
+        ? String(req.body.businessType).trim()
+        : existing.businessType;
+      const domain = req.body?.domain ? String(req.body.domain).trim() : existing.domain;
+      const login = req.body?.login ? String(req.body.login).trim() : existing.login;
+
+      const [updated] = await db
+        .update(schema.clients)
+        .set({ business, owner, businessType, domain, login, status })
+        .where(eq(schema.clients.id, id))
+        .returning();
+
+      broadcastRealtime('client:updated', { client: updated });
+      res.json(updated);
+    } catch (err) {
+      console.error('Update client error:', err);
+      res.status(500).json({ error: 'Failed to update client.' });
+    }
+  });
+
+  app.delete('/api/clients/:id', requireAuth, requireSuperAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'Invalid client ID.' });
+        return;
+      }
+
+      const [deleted] = await db
+        .delete(schema.clients)
+        .where(eq(schema.clients.id, id))
+        .returning();
+      if (!deleted) {
+        res.status(404).json({ error: 'Client not found.' });
+        return;
+      }
+
+      broadcastRealtime('client:deleted', { id });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete client error:', err);
+      res.status(500).json({ error: 'Failed to delete client.' });
+    }
+  });
+
+  // --- Reset Demo Data ---
+  app.post('/api/reset-demo', requireAuth, async (_req, res) => {
+    try {
+      await resetDatabaseToSeed();
+      broadcastRealtime('data:reset', {});
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Reset demo error:', err);
+      res.status(500).json({ error: 'Failed to reset PostgreSQL database.' });
+    }
+  });
+
+  // --- Vite / Static Frontend ---
+  if (IS_PROD) {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (request, socket, head) => {
+    const reqUrl = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
+    if (reqUrl.pathname !== '/ws') {
+      return;
+    }
+
+    const token = reqUrl.searchParams.get('token');
+    const session = verifySessionToken(token);
+    if (!session) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      const authed = ws as AuthedSocket;
+      authed.user = session;
+      authed.isAlive = true;
+      wss.emit('connection', authed, request);
+    });
+  });
+
+  wss.on('connection', (ws: AuthedSocket) => {
+    activeSockets.add(ws);
+    ws.send(
+      JSON.stringify({
+        event: 'ws:connected',
+        payload: { user: ws.user?.email },
+        timestamp: Date.now(),
+        activeConnections: activeSockets.size,
+      }),
+    );
+    broadcastRealtime('presence:update', { activeConnections: activeSockets.size });
+
+    ws.on('pong', () => {
+      ws.isAlive = true;
+    });
+
+    ws.on('close', () => {
+      activeSockets.delete(ws);
+      broadcastRealtime('presence:update', { activeConnections: activeSockets.size });
+    });
+
+    ws.on('error', () => {
+      activeSockets.delete(ws);
+    });
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const ws of activeSockets) {
+      if (ws.isAlive === false) {
+        activeSockets.delete(ws);
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      ws.ping();
+    }
+  }, 30000);
+
+  server.on('close', () => clearInterval(heartbeat));
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`ShopiQ Billing server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start ShopiQ server:', err);
+  process.exit(1);
+});
