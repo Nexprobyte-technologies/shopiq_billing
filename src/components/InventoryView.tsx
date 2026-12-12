@@ -109,15 +109,13 @@ function encodeCode128B(text: string): string | null {
   return bits;
 }
 
-const BarcodeSvg: React.FC<{ value: string }> = ({ value }) => {
+const BarcodeSvg: React.FC<{ value: string; height?: number }> = ({ value, height = 64 }) => {
   const normalized = (value || '').trim();
   const ean = encodeEan13(normalized);
   const bits = ean ?? encodeCode128B(normalized);
   if (!bits) {
     return <div className="text-[10px] font-mono text-slate-500 break-all px-2 py-3 border border-slate-200 rounded">{normalized || 'NO BARCODE'}</div>;
   }
-  const width = Math.max(180, bits.length);
-  const height = 64;
   let x = 0;
   const rects: React.ReactNode[] = [];
   for (let i = 0; i < bits.length; i++) {
@@ -411,7 +409,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         {p.category}
                       </span>
                     </td>
-                    <td className="font-mono text-xs text-slate-500">{p.barcode}</td>
+                    <td>
+                      <div className="w-[132px]">
+                        <BarcodeSvg value={p.barcode} height={36} />
+                        <div className="mt-1 font-mono text-[10px] tracking-wide text-slate-500 text-center">
+                          {p.barcode}
+                        </div>
+                      </div>
+                    </td>
                     <td className="font-extrabold tabular-nums">{formatINR(p.price)}</td>
                     <td className="tabular-nums text-xs font-bold">{p.gst}%</td>
                     <td>

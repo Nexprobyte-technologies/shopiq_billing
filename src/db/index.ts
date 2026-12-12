@@ -399,9 +399,15 @@ export async function ensureSchemaAndSeed(): Promise<void> {
         await initDb();
       } catch (err) {
         const code = (err as any)?.code;
+        const fallbackDisabled =
+          process.env.DISABLE_INMEMORY_FALLBACK === 'true' ||
+          process.env.DISABLE_INMEMORY_FALLBACK === '1';
+        // Allow the PGlite fallback in production too, so a live deployment
+        // without PostgreSQL credentials still boots and serves seeded data
+        // instead of crashing (which makes the whole UI blank).
         const canFallback =
           !preferMemory &&
-          process.env.NODE_ENV !== 'production' &&
+          !fallbackDisabled &&
           (code === 'ECONNREFUSED' ||
             code === 'ENOTFOUND' ||
             code === '28P01' ||
