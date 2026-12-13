@@ -4,6 +4,11 @@ import { drizzle as drizzleNodePg, type NodePgDatabase } from 'drizzle-orm/node-
 import { Pool } from 'pg';
 import { hashPassword } from '../lib/auth.ts';
 import {
+  buildBarcodeCandidate,
+  computeEan13CheckDigit,
+  normalizeBarcode,
+} from '../lib/barcode.ts';
+import {
   BUSINESS_DOMAINS,
   SEED_CLIENTS,
   SEED_CUSTOMERS,
@@ -179,6 +184,10 @@ async function createTables(): Promise<void> {
       auto_backup BOOLEAN NOT NULL DEFAULT TRUE,
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     )`,
+    // Legacy databases created before barcodes existed need the column added
+    // before any statement below can reference it. Safe no-op on new installs.
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS barcode TEXT NOT NULL DEFAULT ''`,
+    `UPDATE products SET barcode = '' WHERE barcode IS NULL`,
     `CREATE INDEX IF NOT EXISTS idx_products_domain ON products(domain_key)`,
     `CREATE INDEX IF NOT EXISTS idx_customers_profile ON customers(profile_key)`,
     `CREATE INDEX IF NOT EXISTS idx_invoices_domain ON invoices(domain_key)`,
@@ -380,6 +389,52 @@ async function seedOperationalData(): Promise<void> {
   );
 }
 
+async function backfillMissingBarcodes(): Promise<void> {
+  const rows = await db
+    .select({ id: schema.products.id, barcode: schema.products.barcode })
+    .from(schema.products);
+
+  const missing = rows.filter((r) => normalizeBarcode(r.barcode).length === 0);
+  if (missing.length === 0) return;
+
+  const used = new Set(
+    rows.map((r) => normalizeBarcode(r.barcode)).filter((code) => code.length > 0),
+  );
+
+  for (const row of missing) {
+    let candidate = '';
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      candidate = buildBarcodeCandidate();
+      if (!used.has(candidate)) break;
+    }
+    if (!candidate || used.has(candidate)) {
+      const body = `99${Date.now().toString().slice(-10)}`
+        .padStart(12, '0')
+        .slice(0, 12);
+      candidate = `${body}${computeEan13CheckDigit(body)}`;
+    }
+    used.add(candidate);
+    await db
+      .update(schema.products)
+      .set({ barcode: candidate })
+      .where(eq(schema.products.id, row.id));
+  }
+
+  console.log(`[db] Backfilled ${missing.length} missing barcode(s).`);
+
+  // Now that duplicate/blank values are resolved, try to enforce uniqueness again.
+  try {
+    await execRaw(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_products_barcode_unique ON products(barcode)`,
+    );
+  } catch (err) {
+    console.warn(
+      '[db] Could not create unique barcode index; resolve remaining duplicate barcodes to enforce uniqueness.',
+      err,
+    );
+  }
+}
+
 async function initDb(): Promise<void> {
   if (preferMemory) {
     await ensureMemoryDb();
@@ -390,6 +445,7 @@ async function initDb(): Promise<void> {
   if (Number(existingProducts[0]?.total ?? 0) === 0) {
     await seedOperationalData();
   }
+  await backfillMissingBarcodes();
 }
 
 export async function ensureSchemaAndSeed(): Promise<void> {

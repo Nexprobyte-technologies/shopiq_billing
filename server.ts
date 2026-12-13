@@ -23,23 +23,11 @@ import {
   formatIsoDate,
   formatShortDate,
 } from './src/shared/catalog.ts';
-
-function computeEan13CheckDigit(digits12: string): string {
-  const sum = digits12.split('').reduce((acc, ch, idx) => {
-    const n = Number(ch);
-    return acc + n * (idx % 2 === 0 ? 1 : 3);
-  }, 0);
-  const mod = sum % 10;
-  return String((10 - mod) % 10);
-}
-
-function buildBarcodeCandidate(): string {
-  // 12-digit body (India prefix 890 + 9 random/time digits) + EAN-13 check digit
-  const timePart = Date.now().toString().slice(-7);
-  const randPart = Math.floor(100 + Math.random() * 900).toString(); // 3 digits
-  const body = `890${timePart}${randPart}`.slice(0, 12).padEnd(12, '0');
-  return `${body}${computeEan13CheckDigit(body)}`;
-}
+import {
+  buildBarcodeCandidate,
+  computeEan13CheckDigit,
+  normalizeBarcode,
+} from './src/lib/barcode.ts';
 
 async function generateUniqueBarcode(domainKey?: string): Promise<string> {
   for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -54,12 +42,6 @@ async function generateUniqueBarcode(domainKey?: string): Promise<string> {
   // Fallback: timestamp-based unique value
   const fallbackBody = `99${Date.now().toString().slice(-10)}`.slice(0, 12).padEnd(12, '0');
   return `${fallbackBody}${computeEan13CheckDigit(fallbackBody)}`;
-}
-
-function normalizeBarcode(value: unknown): string {
-  return String(value ?? '')
-    .trim()
-    .replace(/[\s\r\n\t]+/g, '');
 }
 
 dotenv.config();

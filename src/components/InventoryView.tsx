@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatINR } from '../shared/catalog.ts';
+import { generateUniqueEan13 } from '../lib/barcode.ts';
 import type { Product, StoreSettings } from '../types/shopiq.ts';
 
 interface ImportedInvoiceRow {
@@ -199,13 +200,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     if (!newName.trim() || Number(newPrice) <= 0) return;
     setSaving(true);
     try {
+      const barcode =
+        newBarcode.trim() ||
+        generateUniqueEan13(products.map((p) => p.barcode));
       await onCreateProduct({
         name: newName.trim(),
         category: newCategory.trim() || 'General',
         price: Number(newPrice),
         gst: Number(newGst) || 5,
         stock: Math.max(0, Number(newStock) || 0),
-        barcode: newBarcode.trim(),
+        barcode,
       });
       setAddOpen(false);
       setNewName('');
