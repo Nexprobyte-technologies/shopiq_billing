@@ -578,6 +578,54 @@ async function startServer() {
     }
   });
 
+  app.delete('/api/products/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'Invalid product ID.' });
+        return;
+      }
+
+      const deleted = await db.transaction(async (tx) => {
+        const [prod] = await tx
+          .delete(schema.products)
+          .where(eq(schema.products.id, id))
+          .returning();
+        if (!prod) return null;
+
+        const profileKey = getDomainDef(prod.domainKey).profile;
+        await tx
+          .update(schema.businessKpis)
+          .set({
+            totalProducts: sql`GREATEST(${schema.businessKpis.totalProducts} - 1, 0)`,
+          })
+          .where(eq(schema.businessKpis.profileKey, profileKey));
+
+        await tx.insert(schema.notifications).values({
+          domainKey: prod.domainKey,
+          title: 'Product Deleted',
+          detail: `${prod.name} removed from inventory.`,
+          icon: 'alert',
+          isRead: false,
+          timeLabel: 'Just now',
+        });
+
+        return prod;
+      });
+
+      if (!deleted) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+
+      broadcastRealtime('product:deleted', { domainKey: deleted.domainKey, id: deleted.id });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete product error:', err);
+      res.status(500).json({ error: 'Failed to delete product.' });
+    }
+  });
+
   app.post('/api/products/barcode-lookup', requireAuth, async (req, res) => {
     try {
       const code = normalizeBarcode(req.body?.barcode ?? req.body?.code);

@@ -121,22 +121,11 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
 
           <div className="mb-4 px-1">
             <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-              Business Domain (25)
+              Business Domain
             </label>
-            <div className="relative">
-              <Building2 className="w-4 h-4 text-indigo-600 absolute left-3 top-2.5 pointer-events-none" />
-              <select
-                value={domainKey}
-                onChange={(e) => onSelectDomain(e.target.value)}
-                aria-label="Select business domain"
-                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                {BUSINESS_DOMAINS.map((d) => (
-                  <option key={d.key} value={d.key}>
-                    {d.label}
-                  </option>
-                ))}
-              </select>
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50">
+              <Building2 className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span className="text-xs font-bold text-slate-800">Grocery &amp; Supermarket</span>
             </div>
           </div>
 
@@ -229,19 +218,9 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
                 )}
               </div>
 
-              <div className="lg:hidden">
-                <select
-                  value={domainKey}
-                  onChange={(e) => onSelectDomain(e.target.value)}
-                  aria-label="Select business domain"
-                  className="max-w-[140px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold"
-                >
-                  {BUSINESS_DOMAINS.map((d) => (
-                    <option key={d.key} value={d.key}>
-                      {d.label}
-                    </option>
-                  ))}
-                </select>
+              <div className="lg:hidden flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white max-w-[160px]">
+                <Building2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span className="text-xs font-bold text-slate-800 truncate">Grocery &amp; Supermarket</span>
               </div>
 
               <button

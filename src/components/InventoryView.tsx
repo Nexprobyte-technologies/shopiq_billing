@@ -10,6 +10,7 @@ import {
   Printer,
   Receipt,
   Search,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -42,6 +43,7 @@ interface InventoryViewProps {
     barcode: string;
   }) => Promise<void>;
   onAdjustStock: (productId: number, delta: number) => Promise<void>;
+  onDeleteProduct: (productId: number) => Promise<void>;
   onImportProducts: (items: ImportedInvoiceRow[]) => Promise<{ createdCount: number; updatedCount: number }>;
   onBillProduct: (product: Product) => void;
 }
@@ -147,6 +149,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onSetUploadModalOpen,
   onCreateProduct,
   onAdjustStock,
+  onDeleteProduct,
   onImportProducts,
   onBillProduct,
 }) => {
@@ -285,6 +288,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDeleteProduct = (product: Product) => {
+    if (!window.confirm(`Delete "${product.name}" from inventory? This cannot be undone.`)) return;
+    void onDeleteProduct(product.id);
   };
 
   const openBarcodeLabel = (product: Product) => {
@@ -466,6 +474,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-bold hover:bg-indigo-100 disabled:opacity-40 flex items-center gap-1"
                         >
                           <Receipt className="w-3 h-3" /> Bill
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteProduct(p)}
+                          className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100 flex items-center"
+                          title="Delete product"
+                        >
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
                     </td>

@@ -343,6 +343,11 @@ export default function App() {
                 await loadBootstrap(token, domainKey);
                 showToast(delta > 0 ? `Added +${delta} stock` : 'Reduced 1 unit');
               }}
+              onDeleteProduct={async (productId) => {
+                await apiRequest(`/api/products/${productId}`, { method: 'DELETE' }, token);
+                await loadBootstrap(token, domainKey);
+                showToast('Product deleted from inventory');
+              }}
               onImportProducts={async (items) => {
                 const res = await apiRequest<{
                   createdCount: number;
