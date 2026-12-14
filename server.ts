@@ -578,6 +578,60 @@ async function startServer() {
     }
   });
 
+  app.patch('/api/products/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'Invalid product ID.' });
+        return;
+      }
+      const existingRows = await db.select().from(schema.products).where(eq(schema.products.id, id)).limit(1);
+      const existing = existingRows[0];
+      if (!existing) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      const name = String(req.body?.name ?? existing.name).trim();
+      const category = String(req.body?.category ?? existing.category).trim() || 'General';
+      const price = Number(req.body?.price ?? existing.price);
+      const gst = Number(req.body?.gst ?? existing.gst);
+      const stock = Math.max(0, Math.floor(Number(req.body?.stock ?? existing.stock)));
+      const barcode = normalizeBarcode(req.body?.barcode ?? existing.barcode);
+      if (!name || !Number.isFinite(price) || price <= 0) {
+        res.status(400).json({ error: 'Valid product name and positive price are required.' });
+        return;
+      }
+      if (barcode && barcode !== existing.barcode) {
+        const dup = await db
+          .select({ id: schema.products.id, name: schema.products.name })
+          .from(schema.products)
+          .where(eq(schema.products.barcode, barcode))
+          .limit(1);
+        if (dup[0] && dup[0].id !== id) {
+          res.status(409).json({ error: `Barcode already assigned to "${dup[0].name}".` });
+          return;
+        }
+      }
+      const [updated] = await db
+        .update(schema.products)
+        .set({
+          name,
+          category,
+          price: Number(price.toFixed(2)),
+          gst: Number.isFinite(gst) ? gst : existing.gst,
+          stock,
+          barcode: barcode || existing.barcode,
+        })
+        .where(eq(schema.products.id, id))
+        .returning();
+      broadcastRealtime('product:updated', { domainKey: updated.domainKey, product: updated });
+      res.json(updated);
+    } catch (err) {
+      console.error('Update product error:', err);
+      res.status(500).json({ error: 'Failed to update product.' });
+    }
+  });
+
   app.delete('/api/products/:id', requireAuth, async (req, res) => {
     try {
       const id = Number(req.params.id);
@@ -1045,6 +1099,71 @@ async function startServer() {
     }
   });
 
+  app.patch('/api/customers/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'Invalid customer ID.' });
+        return;
+      }
+      const existingRows = await db.select().from(schema.customers).where(eq(schema.customers.id, id)).limit(1);
+      const existing = existingRows[0];
+      if (!existing) {
+        res.status(404).json({ error: 'Customer not found.' });
+        return;
+      }
+      const name = String(req.body?.name ?? existing.name).trim();
+      const phone = String(req.body?.phone ?? existing.phone).trim();
+      const area = String(req.body?.area ?? existing.area).trim() || existing.area;
+      const creditLimit = Math.max(0, Number(req.body?.creditLimit ?? existing.creditLimit));
+      if (!name || !phone) {
+        res.status(400).json({ error: 'Customer name and phone number are required.' });
+        return;
+      }
+      const [updated] = await db
+        .update(schema.customers)
+        .set({ name, phone, area, creditLimit })
+        .where(eq(schema.customers.id, id))
+        .returning();
+      broadcastRealtime('customer:updated', { profileKey: updated.profileKey, customer: updated });
+      res.json(updated);
+    } catch (err) {
+      console.error('Update customer error:', err);
+      res.status(500).json({ error: 'Failed to update customer.' });
+    }
+  });
+
+  app.delete('/api/customers/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'Invalid customer ID.' });
+        return;
+      }
+      const deletedRows = await db.transaction(async (tx) => {
+        const [cust] = await tx.delete(schema.customers).where(eq(schema.customers.id, id)).returning();
+        if (!cust) return null;
+        await tx
+          .update(schema.businessKpis)
+          .set({
+            totalCustomers: sql`GREATEST(${schema.businessKpis.totalCustomers} - 1, 0)`,
+            pendingPayments: sql`GREATEST(0, ${schema.businessKpis.pendingPayments} - ${cust.outstanding})`,
+          })
+          .where(eq(schema.businessKpis.profileKey, cust.profileKey));
+        return cust;
+      });
+      if (!deletedRows) {
+        res.status(404).json({ error: 'Customer not found.' });
+        return;
+      }
+      broadcastRealtime('customer:deleted', { profileKey: deletedRows.profileKey, id });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete customer error:', err);
+      res.status(500).json({ error: 'Failed to delete customer.' });
+    }
+  });
+
   app.patch('/api/customers/:id/limit', requireAuth, async (req, res) => {
     try {
       const id = Number(req.params.id);
@@ -1111,6 +1230,19 @@ async function startServer() {
     }
   });
 
+  app.delete('/api/notifications/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) { res.status(400).json({ error: 'Invalid notification ID.' }); return; }
+      const [deleted] = await db.delete(schema.notifications).where(eq(schema.notifications.id, id)).returning();
+      if (deleted) broadcastRealtime('notification:deleted', { domainKey: deleted.domainKey, id });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete notification error:', err);
+      res.status(500).json({ error: 'Failed to delete notification.' });
+    }
+  });
+
   // --- Settings ---
   app.patch('/api/settings', requireAuth, async (req, res) => {
     try {
@@ -1166,6 +1298,85 @@ async function startServer() {
     } catch (err) {
       console.error('Update settings error:', err);
       res.status(500).json({ error: 'Failed to update store settings.' });
+    }
+  });
+
+  app.patch('/api/invoices/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) { res.status(400).json({ error: 'Invalid invoice ID.' }); return; }
+      const existingRows = await db.select().from(schema.invoices).where(eq(schema.invoices.id, id)).limit(1);
+      const existing = existingRows[0];
+      if (!existing) { res.status(404).json({ error: 'Invoice not found.' }); return; }
+
+      const customerName = String(req.body?.customerName ?? existing.customerName).trim() || existing.customerName;
+      const paymentMethod = String(req.body?.paymentMethod ?? existing.paymentMethod).trim() || existing.paymentMethod;
+      const status = String(req.body?.status ?? existing.status) === 'Credit' ? 'Credit' : 'Paid';
+
+      const updated = await db.transaction(async (tx) => {
+        // adjust credit/outstanding if credit status changed
+        if (existing.customerId) {
+          const [cust] = await tx.select().from(schema.customers).where(eq(schema.customers.id, existing.customerId)).limit(1);
+          if (cust) {
+            let outstanding = cust.outstanding;
+            let pendingDelta = 0;
+            const wasCredit = existing.status === 'Credit' || existing.paymentMethod === 'Credit';
+            const isCredit = status === 'Credit' || paymentMethod === 'Credit';
+            if (wasCredit && !isCredit) { outstanding = Math.max(0, outstanding - existing.total); pendingDelta -= existing.total; }
+            if (!wasCredit && isCredit) { outstanding = outstanding + existing.total; pendingDelta += existing.total; }
+            if (outstanding !== cust.outstanding) {
+              await tx.update(schema.customers).set({ outstanding: Number(outstanding.toFixed(2)) }).where(eq(schema.customers.id, cust.id));
+            }
+            if (pendingDelta !== 0) {
+              await tx.update(schema.businessKpis).set({ pendingPayments: sql`GREATEST(0, ${schema.businessKpis.pendingPayments} + ${pendingDelta})` }).where(eq(schema.businessKpis.profileKey, existing.profileKey));
+            }
+          }
+        } else {
+          const wasCredit = existing.status === 'Credit' || existing.paymentMethod === 'Credit';
+          const isCredit = status === 'Credit' || paymentMethod === 'Credit';
+          const pendingDelta = (!wasCredit && isCredit) ? existing.total : (wasCredit && !isCredit ? -existing.total : 0);
+          if (pendingDelta !== 0) {
+            await tx.update(schema.businessKpis).set({ pendingPayments: sql`GREATEST(0, ${schema.businessKpis.pendingPayments} + ${pendingDelta})` }).where(eq(schema.businessKpis.profileKey, existing.profileKey));
+          }
+        }
+
+        const [inv] = await tx.update(schema.invoices).set({ customerName, paymentMethod, status }).where(eq(schema.invoices.id, id)).returning();
+        return inv;
+      });
+
+      broadcastRealtime('invoice:updated', { domainKey: updated.domainKey, invoice: updated });
+      res.json(updated);
+    } catch (err) {
+      console.error('Update invoice error:', err);
+      res.status(500).json({ error: 'Failed to update invoice.' });
+    }
+  });
+
+  app.delete('/api/invoices/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id)) { res.status(400).json({ error: 'Invalid invoice ID.' }); return; }
+      const deleted = await db.transaction(async (tx) => {
+        const [inv] = await tx.delete(schema.invoices).where(eq(schema.invoices.id, id)).returning();
+        if (!inv) return null;
+        const wasCredit = inv.status === 'Credit' || inv.paymentMethod === 'Credit';
+        await tx.update(schema.businessKpis).set({
+          todaySales: sql`GREATEST(0, ${schema.businessKpis.todaySales} - ${inv.total})`,
+          monthlySales: sql`GREATEST(0, ${schema.businessKpis.monthlySales} - ${inv.total})`,
+          totalRevenue: sql`GREATEST(0, ${schema.businessKpis.totalRevenue} - ${inv.total})`,
+          pendingPayments: wasCredit ? sql`GREATEST(0, ${schema.businessKpis.pendingPayments} - ${inv.total})` : schema.businessKpis.pendingPayments,
+        }).where(eq(schema.businessKpis.profileKey, inv.profileKey));
+        if (inv.customerId && wasCredit) {
+          await tx.update(schema.customers).set({ outstanding: sql`GREATEST(0, ${schema.customers.outstanding} - ${inv.total})` }).where(eq(schema.customers.id, inv.customerId));
+        }
+        return inv;
+      });
+      if (!deleted) { res.status(404).json({ error: 'Invoice not found.' }); return; }
+      broadcastRealtime('invoice:deleted', { domainKey: deleted.domainKey, id });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete invoice error:', err);
+      res.status(500).json({ error: 'Failed to delete invoice.' });
     }
   });
 

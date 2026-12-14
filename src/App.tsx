@@ -334,6 +334,15 @@ export default function App() {
                 await loadBootstrap(token, domainKey);
                 showToast(`Added ${payload.name} to inventory`);
               }}
+              onUpdateProduct={async (productId, payload) => {
+                await apiRequest(
+                  `/api/products/${productId}`,
+                  { method: 'PATCH', body: JSON.stringify(payload) },
+                  token,
+                );
+                await loadBootstrap(token, domainKey);
+                showToast(`${payload.name} updated`);
+              }}
               onAdjustStock={async (productId, delta) => {
                 await apiRequest(
                   `/api/products/${productId}/stock`,
@@ -384,6 +393,20 @@ export default function App() {
                 await loadBootstrap(token, domainKey);
                 showToast(`Customer ${payload.name} saved`);
               }}
+              onUpdateCustomer={async (customerId, payload) => {
+                await apiRequest(
+                  `/api/customers/${customerId}`,
+                  { method: 'PATCH', body: JSON.stringify(payload) },
+                  token,
+                );
+                await loadBootstrap(token, domainKey);
+                showToast(`${payload.name} updated`);
+              }}
+              onDeleteCustomer={async (customerId) => {
+                await apiRequest(`/api/customers/${customerId}`, { method: 'DELETE' }, token);
+                await loadBootstrap(token, domainKey);
+                showToast('Customer deleted');
+              }}
               onRecordPayment={async (customerId, amount) => {
                 await apiRequest(
                   `/api/customers/${customerId}/payment`,
@@ -418,6 +441,26 @@ export default function App() {
               kpi={data.kpi}
               invoices={data.invoices}
               products={data.products}
+              onUpdateInvoice={async (id, payload) => {
+                await apiRequest(`/api/invoices/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }, token);
+                await loadBootstrap(token, domainKey);
+                showToast('Invoice updated');
+              }}
+              onDeleteInvoice={async (id) => {
+                await apiRequest(`/api/invoices/${id}`, { method: 'DELETE' }, token);
+                await loadBootstrap(token, domainKey);
+                showToast('Invoice deleted');
+              }}
+              onUpdateProduct={async (productId, payload) => {
+                await apiRequest(`/api/products/${productId}`, { method: 'PATCH', body: JSON.stringify(payload) }, token);
+                await loadBootstrap(token, domainKey);
+                showToast(`${payload.name} updated`);
+              }}
+              onDeleteProduct={async (productId) => {
+                await apiRequest(`/api/products/${productId}`, { method: 'DELETE' }, token);
+                await loadBootstrap(token, domainKey);
+                showToast('Product deleted');
+              }}
             />
           )}
 
@@ -466,6 +509,11 @@ export default function App() {
                 );
                 await loadBootstrap(token, domainKey);
                 showToast('All notifications marked read');
+              }}
+              onDelete={async (id) => {
+                await apiRequest(`/api/notifications/${id}`, { method: 'DELETE' }, token);
+                await loadBootstrap(token, domainKey);
+                showToast('Notification deleted');
               }}
             />
           )}

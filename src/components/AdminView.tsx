@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
+  ChevronLeft,
+  ChevronRight,
   Edit3,
   Plus,
   ShieldAlert,
@@ -45,6 +47,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [status, setStatus] = useState<'Active' | 'Trial' | 'Inactive'>('Active');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const isSuperAdmin = userRole === 'Super Admin';
 
@@ -107,6 +111,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const activeCount = clients.filter((c) => c.status === 'Active').length;
   const trialCount = clients.filter((c) => c.status === 'Trial').length;
   const inactiveCount = clients.filter((c) => c.status === 'Inactive').length;
+  const totalPages = Math.max(1, Math.ceil(clients.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedClients = useMemo(() => clients.slice((safePage - 1) * pageSize, (safePage - 1) * pageSize + pageSize), [clients, safePage, pageSize]);
+  useEffect(() => { setPage(1); }, [pageSize, clients.length]);
 
   return (
     <div className="space-y-5 pop">
@@ -163,6 +171,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
       </div>
 
       <div className="glass card p-5">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <div className="text-xs font-bold text-slate-500">Showing {clients.length === 0 ? 0 : (safePage - 1) * pageSize + 1}-{Math.min(clients.length, safePage * pageSize)} of {clients.length} clients</div>
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold text-slate-500">Rows</label>
+            <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold">
+              <option value={10}>10</option><option value={20}>20</option><option value={50}>50</option>
+            </select>
+          </div>
+        </div>
         <div className="table-wrap">
           <table className="shopiq-table">
             <thead>
@@ -178,7 +195,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </tr>
             </thead>
             <tbody>
-              {clients.map((c) => (
+              {pagedClients.length === 0 && (
+                <tr><td colSpan={isSuperAdmin ? 8 : 7} className="text-center py-10 text-sm text-slate-500">No clients found.</td></tr>
+              )}
+              {pagedClients.map((c) => (
                 <tr key={c.id}>
                   <td className="font-mono text-xs font-bold">{c.code}</td>
                   <td className="font-bold text-slate-900 flex items-center gap-2">
@@ -220,18 +240,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         <button
                           type="button"
                           onClick={() => openEdit(c)}
-                          className="p-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-bold flex items-center gap-1"
                           title="Edit Client"
                         >
-                          <Edit3 className="w-3.5 h-3.5" />
+                          <Edit3 className="w-3.5 h-3.5" /> Edit
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeleteClient(c.id)}
-                          className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100"
+                          onClick={() => { if (window.confirm(`Delete client "${c.business}"?`)) void onDeleteClient(c.id); }}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 text-xs font-bold flex items-center gap-1"
                           title="Remove Client"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" /> Delete
                         </button>
                       </div>
                     </td>
@@ -240,6 +260,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
               ))}
             </tbody>
           </table>
+        </div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mt-4 pt-3 border-t border-slate-100">
+          <div className="text-xs text-slate-500">Page <span className="font-bold text-slate-800">{safePage}</span> of <span className="font-bold text-slate-800">{totalPages}</span></div>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={safePage <= 1} className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 disabled:opacity-40 flex items-center gap-1"><ChevronLeft className="w-3.5 h-3.5" /> Prev</button>
+            <button type="button" onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={safePage >= totalPages} className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 disabled:opacity-40 flex items-center gap-1">Next <ChevronRight className="w-3.5 h-3.5" /></button>
+          </div>
         </div>
       </div>
 
