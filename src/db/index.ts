@@ -455,6 +455,9 @@ export async function ensureSchemaAndSeed(): Promise<void> {
         await initDb();
       } catch (err) {
         const code = (err as any)?.code;
+        const missingPassword =
+          err instanceof Error &&
+          err.message.includes('client password must be a string');
         const fallbackDisabled =
           process.env.DISABLE_INMEMORY_FALLBACK === 'true' ||
           process.env.DISABLE_INMEMORY_FALLBACK === '1';
@@ -464,7 +467,8 @@ export async function ensureSchemaAndSeed(): Promise<void> {
         const canFallback =
           !preferMemory &&
           !fallbackDisabled &&
-          (code === 'ECONNREFUSED' ||
+          (missingPassword ||
+            code === 'ECONNREFUSED' ||
             code === 'ENOTFOUND' ||
             code === '28P01' ||
             code === '3D000' ||
@@ -474,7 +478,7 @@ export async function ensureSchemaAndSeed(): Promise<void> {
 
         if (canFallback) {
           console.warn(
-            `[db] PostgreSQL unavailable (${code ?? 'error'}). Falling back to in-memory DB (data resets on restart).`,
+            `[db] PostgreSQL unavailable (${missingPassword ? 'password is not configured' : code ?? 'error'}). Falling back to in-memory DB (data resets on restart).`,
           );
           try {
             await pgPool?.end();
