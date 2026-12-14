@@ -357,6 +357,11 @@ export default function App() {
                 await loadBootstrap(token, domainKey);
                 showToast('Product deleted from inventory');
               }}
+              onBulkDeleteProducts={async (ids) => {
+                await apiRequest('/api/products/bulk-delete', { method: 'POST', body: JSON.stringify({ ids }) }, token);
+                await loadBootstrap(token, domainKey);
+                showToast(`${ids.length} product${ids.length === 1 ? '' : 's'} deleted from inventory`);
+              }}
               onImportProducts={async (items) => {
                 const res = await apiRequest<{
                   createdCount: number;
@@ -407,6 +412,11 @@ export default function App() {
                 await loadBootstrap(token, domainKey);
                 showToast('Customer deleted');
               }}
+              onBulkDeleteCustomers={async (ids) => {
+                await apiRequest('/api/customers/bulk-delete', { method: 'POST', body: JSON.stringify({ ids }) }, token);
+                await loadBootstrap(token, domainKey);
+                showToast(`${ids.length} customer${ids.length === 1 ? '' : 's'} deleted`);
+              }}
               onRecordPayment={async (customerId, amount) => {
                 await apiRequest(
                   `/api/customers/${customerId}/payment`,
@@ -451,6 +461,11 @@ export default function App() {
                 await loadBootstrap(token, domainKey);
                 showToast('Invoice deleted');
               }}
+              onBulkDeleteInvoices={async (ids) => {
+                await apiRequest('/api/invoices/bulk-delete', { method: 'POST', body: JSON.stringify({ ids }) }, token);
+                await loadBootstrap(token, domainKey);
+                showToast(`${ids.length} invoice${ids.length === 1 ? '' : 's'} deleted`);
+              }}
               onUpdateProduct={async (productId, payload) => {
                 await apiRequest(`/api/products/${productId}`, { method: 'PATCH', body: JSON.stringify(payload) }, token);
                 await loadBootstrap(token, domainKey);
@@ -460,6 +475,11 @@ export default function App() {
                 await apiRequest(`/api/products/${productId}`, { method: 'DELETE' }, token);
                 await loadBootstrap(token, domainKey);
                 showToast('Product deleted');
+              }}
+              onBulkDeleteProducts={async (ids) => {
+                await apiRequest('/api/products/bulk-delete', { method: 'POST', body: JSON.stringify({ ids }) }, token);
+                await loadBootstrap(token, domainKey);
+                showToast(`${ids.length} product${ids.length === 1 ? '' : 's'} deleted`);
               }}
             />
           )}
@@ -491,6 +511,11 @@ export default function App() {
                 await loadBootstrap(token, domainKey);
                 showToast('Client removed');
               }}
+              onBulkDeleteClients={async (ids) => {
+                await apiRequest('/api/clients/bulk-delete', { method: 'POST', body: JSON.stringify({ ids }) }, token);
+                await loadBootstrap(token, domainKey);
+                showToast(`${ids.length} client${ids.length === 1 ? '' : 's'} removed`);
+              }}
             />
           )}
 
@@ -514,6 +539,11 @@ export default function App() {
                 await apiRequest(`/api/notifications/${id}`, { method: 'DELETE' }, token);
                 await loadBootstrap(token, domainKey);
                 showToast('Notification deleted');
+              }}
+              onBulkDelete={async (ids) => {
+                await apiRequest('/api/notifications/bulk-delete', { method: 'POST', body: JSON.stringify({ ids }) }, token);
+                await loadBootstrap(token, domainKey);
+                showToast(`${ids.length} notification${ids.length === 1 ? '' : 's'} deleted`);
               }}
             />
           )}

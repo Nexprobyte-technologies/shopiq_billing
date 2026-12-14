@@ -28,6 +28,7 @@ interface AdminViewProps {
     payload: Partial<Omit<ClientRecord, 'id' | 'code'>>,
   ) => Promise<void>;
   onDeleteClient: (id: number) => Promise<void>;
+  onBulkDeleteClients: (ids: number[]) => Promise<void>;
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({
@@ -36,6 +37,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onCreateClient,
   onUpdateClient,
   onDeleteClient,
+  onBulkDeleteClients,
 }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
@@ -49,6 +51,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
 
   const isSuperAdmin = userRole === 'Super Admin';
 
@@ -115,6 +118,31 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const safePage = Math.min(page, totalPages);
   const pagedClients = useMemo(() => clients.slice((safePage - 1) * pageSize, (safePage - 1) * pageSize + pageSize), [clients, safePage, pageSize]);
   useEffect(() => { setPage(1); }, [pageSize, clients.length]);
+  useEffect(() => { setSelectedIds(new Set()); }, [safePage, pageSize, clients.length]);
+
+  const allSelected = pagedClients.length > 0 && pagedClients.every((c) => selectedIds.has(c.id));
+  const toggleAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (pagedClients.every((c) => next.has(c.id))) pagedClients.forEach((c) => next.delete(c.id));
+      else pagedClients.forEach((c) => next.add(c.id));
+      return next;
+    });
+  };
+  const toggleOne = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const handleBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!window.confirm(`Delete ${selectedIds.size} selected client(s)?`)) return;
+    await onBulkDeleteClients(Array.from(selectedIds));
+    setSelectedIds(new Set());
+  };
 
   return (
     <div className="space-y-5 pop">
@@ -174,6 +202,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
         <div className="flex items-center justify-between gap-3 mb-3">
           <div className="text-xs font-bold text-slate-500">Showing {clients.length === 0 ? 0 : (safePage - 1) * pageSize + 1}-{Math.min(clients.length, safePage * pageSize)} of {clients.length} clients</div>
           <div className="flex items-center gap-2">
+            {isSuperAdmin && (
+              <>
+                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
+                  <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={pagedClients.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" />
+                  Select all
+                </label>
+                {selectedIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBulkDelete}
+                    className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-extrabold hover:bg-rose-100 flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedIds.size})
+                  </button>
+                )}
+              </>
+            )}
             <label className="text-xs font-semibold text-slate-500">Rows</label>
             <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold">
               <option value={10}>10</option><option value={20}>20</option><option value={50}>50</option>
@@ -184,6 +229,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <table className="shopiq-table">
             <thead>
               <tr>
+                {isSuperAdmin && (
+                  <th className="w-10">
+                    <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={pagedClients.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label="Select all clients" />
+                  </th>
+                )}
                 <th>Code</th>
                 <th>Business</th>
                 <th>Owner</th>
@@ -196,10 +246,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </thead>
             <tbody>
               {pagedClients.length === 0 && (
-                <tr><td colSpan={isSuperAdmin ? 8 : 7} className="text-center py-10 text-sm text-slate-500">No clients found.</td></tr>
+                <tr><td colSpan={isSuperAdmin ? 9 : 7} className="text-center py-10 text-sm text-slate-500">No clients found.</td></tr>
               )}
               {pagedClients.map((c) => (
                 <tr key={c.id}>
+                  {isSuperAdmin && (
+                    <td>
+                      <input type="checkbox" checked={selectedIds.has(c.id)} onChange={() => toggleOne(c.id)} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label={`Select ${c.business}`} />
+                    </td>
+                  )}
                   <td className="font-mono text-xs font-bold">{c.code}</td>
                   <td className="font-bold text-slate-900 flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-indigo-600" />

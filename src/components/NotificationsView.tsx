@@ -7,6 +7,7 @@ interface NotificationsViewProps {
   onMarkRead: (id: number) => Promise<void>;
   onMarkAllRead: () => Promise<void>;
   onDelete: (id: number) => Promise<void>;
+  onBulkDelete: (ids: number[]) => Promise<void>;
 }
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
@@ -14,14 +15,41 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onMarkRead,
   onMarkAllRead,
   onDelete,
+  onBulkDelete,
 }) => {
   const unread = notifications.filter((n) => !n.isRead).length;
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const totalPages = Math.max(1, Math.ceil(notifications.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const paged = useMemo(() => notifications.slice((safePage - 1) * pageSize, (safePage - 1) * pageSize + pageSize), [notifications, safePage, pageSize]);
   useEffect(() => { setPage(1); }, [notifications.length, pageSize]);
+  useEffect(() => { setSelectedIds(new Set()); }, [safePage, pageSize, notifications.length]);
+
+  const allSelected = paged.length > 0 && paged.every((n) => selectedIds.has(n.id));
+  const toggleAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (paged.every((n) => next.has(n.id))) paged.forEach((n) => next.delete(n.id));
+      else paged.forEach((n) => next.add(n.id));
+      return next;
+    });
+  };
+  const toggleOne = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const handleBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!window.confirm(`Delete ${selectedIds.size} selected notification(s)?`)) return;
+    await onBulkDelete(Array.from(selectedIds));
+    setSelectedIds(new Set());
+  };
 
   const getIcon = (kind: string) => {
     switch (kind) {
@@ -65,7 +93,20 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       <div className="glass card p-4 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="text-xs font-bold text-slate-500">Showing {notifications.length === 0 ? 0 : (safePage - 1) * pageSize + 1}-{Math.min(notifications.length, safePage * pageSize)} of {notifications.length}</div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
+              <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={paged.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" />
+              Select all
+            </label>
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={handleBulkDelete}
+                className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-extrabold hover:bg-rose-100 flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedIds.size})
+              </button>
+            )}
             <label className="text-xs font-semibold text-slate-500">Rows</label>
             <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold">
               <option value={10}>10</option><option value={20}>20</option><option value={50}>50</option>
@@ -88,6 +129,13 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                 }`}
               >
                 <div className="flex items-start gap-3 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(n.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => { e.stopPropagation(); toggleOne(n.id); }}
+                    className="mt-2 w-4 h-4 rounded border-slate-300 accent-indigo-600 shrink-0"
+                  />
                   <div className="w-9 h-9 rounded-xl bg-slate-100 flex items-center justify-center shrink-0 mt-0.5">
                     {getIcon(n.icon)}
                   </div>

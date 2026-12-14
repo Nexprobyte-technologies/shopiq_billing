@@ -55,6 +55,7 @@ interface InventoryViewProps {
   }) => Promise<void>;
   onAdjustStock: (productId: number, delta: number) => Promise<void>;
   onDeleteProduct: (productId: number) => Promise<void>;
+  onBulkDeleteProducts: (ids: number[]) => Promise<void>;
   onImportProducts: (items: ImportedInvoiceRow[]) => Promise<{ createdCount: number; updatedCount: number }>;
   onBillProduct: (product: Product) => void;
 }
@@ -162,6 +163,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onUpdateProduct,
   onAdjustStock,
   onDeleteProduct,
+  onBulkDeleteProducts,
   onImportProducts,
   onBillProduct,
 }) => {
@@ -172,6 +174,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
 
   // Add Product state
   const [newName, setNewName] = useState('');
@@ -219,6 +222,32 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   }, [filtered, safePage, pageSize]);
   const startItem = filtered.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endItem = Math.min(filtered.length, safePage * pageSize);
+
+  useEffect(() => { setSelectedIds(new Set()); }, [filterCat, lowStockOnly, query, pageSize, safePage, filtered.length]);
+
+  const allSelected = pagedProducts.length > 0 && pagedProducts.every((p) => selectedIds.has(p.id));
+  const toggleAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (pagedProducts.every((p) => next.has(p.id))) pagedProducts.forEach((p) => next.delete(p.id));
+      else pagedProducts.forEach((p) => next.add(p.id));
+      return next;
+    });
+  };
+  const toggleOne = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const handleBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!window.confirm(`Delete ${selectedIds.size} selected product(s) from inventory? This cannot be undone.`)) return;
+    await onBulkDeleteProducts(Array.from(selectedIds));
+    setSelectedIds(new Set());
+  };
 
   const [labelProduct, setLabelProduct] = useState<Product | null>(null);
   const [labelQty, setLabelQty] = useState(1);
@@ -447,6 +476,19 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             Showing <span className="text-slate-900">{startItem}-{endItem}</span> of <span className="text-slate-900">{filtered.length}</span> products
           </div>
           <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
+              <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={pagedProducts.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" />
+              Select all
+            </label>
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={handleBulkDelete}
+                className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-extrabold hover:bg-rose-100 flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedIds.size})
+              </button>
+            )}
             <label className="text-xs font-semibold text-slate-500">Rows</label>
             <select
               value={pageSize}
@@ -463,6 +505,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           <table className="shopiq-table">
             <thead>
               <tr>
+                <th className="w-10">
+                  <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={pagedProducts.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label="Select all products" />
+                </th>
                 <th>Product</th>
                 <th>Category</th>
                 <th>Barcode</th>
@@ -476,13 +521,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             <tbody>
               {pagedProducts.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="text-center py-10 text-sm text-slate-500">No products found.</td>
+                  <td colSpan={9} className="text-center py-10 text-sm text-slate-500">No products found.</td>
                 </tr>
               )}
               {pagedProducts.map((p) => {
                 const isLow = p.stock <= settings.lowStockAlert;
                 return (
                   <tr key={p.id}>
+                    <td>
+                      <input type="checkbox" checked={selectedIds.has(p.id)} onChange={() => toggleOne(p.id)} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label={`Select ${p.name}`} />
+                    </td>
                     <td>
                       <div className="font-bold text-slate-900">{p.name}</div>
                       <div className="text-[11px] font-mono text-slate-400">{p.sku}</div>

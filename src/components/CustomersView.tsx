@@ -33,6 +33,7 @@ interface CustomersViewProps {
     creditLimit: number;
   }) => Promise<void>;
   onDeleteCustomer: (customerId: number) => Promise<void>;
+  onBulkDeleteCustomers: (ids: number[]) => Promise<void>;
   onRecordPayment: (customerId: number, amount: number) => Promise<void>;
   onUpdateCreditLimit: (customerId: number, creditLimit: number) => Promise<void>;
   onNavigateToBilling: () => void;
@@ -44,6 +45,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   onCreateCustomer,
   onUpdateCustomer,
   onDeleteCustomer,
+  onBulkDeleteCustomers,
   onRecordPayment,
   onUpdateCreditLimit,
   onNavigateToBilling,
@@ -54,6 +56,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(9);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -90,6 +93,33 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   }, [filtered, safePage, pageSize]);
   const startItem = filtered.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endItem = Math.min(filtered.length, safePage * pageSize);
+
+  useEffect(() => { setSelectedIds(new Set()); }, [query, pageSize, safePage, filtered.length]);
+
+  const allSelected = pagedCustomers.length > 0 && pagedCustomers.every((c) => selectedIds.has(c.id));
+  const toggleAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (pagedCustomers.every((c) => next.has(c.id))) pagedCustomers.forEach((c) => next.delete(c.id));
+      else pagedCustomers.forEach((c) => next.add(c.id));
+      return next;
+    });
+  };
+  const toggleOne = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const handleBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!window.confirm(`Delete ${selectedIds.size} selected customer(s)?`)) return;
+    await onBulkDeleteCustomers(Array.from(selectedIds));
+    if (selectedId !== null && selectedIds.has(selectedId)) setSelectedId(null);
+    setSelectedIds(new Set());
+  };
 
   const resetForm = () => {
     setName('');
@@ -193,6 +223,19 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
             Showing <span className="text-slate-900">{startItem}-{endItem}</span> of <span className="text-slate-900">{filtered.length}</span> customers
           </div>
           <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
+              <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={pagedCustomers.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" />
+              Select all
+            </label>
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={handleBulkDelete}
+                className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-extrabold hover:bg-rose-100 flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedIds.size})
+              </button>
+            )}
             <label className="text-xs font-semibold text-slate-500">Rows</label>
             <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold">
               <option value={9}>9</option>
@@ -217,7 +260,15 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
               className="bg-white rounded-2xl p-5 cursor-pointer hover:border-indigo-400 border border-slate-200 transition space-y-3 shadow-sm"
             >
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <input
+                  type="checkbox"
+                  checked={selectedIds.has(c.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => { e.stopPropagation(); toggleOne(c.id); }}
+                  className="mt-1 w-4 h-4 rounded border-slate-300 accent-indigo-600 shrink-0"
+                  aria-label={`Select ${c.name}`}
+                />
+                <div className="min-w-0 flex-1">
                   <h3 className="font-extrabold text-base text-slate-900">{c.name}</h3>
                   <div className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
                     <Phone className="w-3 h-3" /> {c.phone}

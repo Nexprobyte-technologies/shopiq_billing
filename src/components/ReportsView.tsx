@@ -18,8 +18,10 @@ interface ReportsViewProps {
   products: Product[];
   onUpdateInvoice: (id: number, payload: { customerName: string; paymentMethod: string; status: 'Paid' | 'Credit' }) => Promise<void>;
   onDeleteInvoice: (id: number) => Promise<void>;
+  onBulkDeleteInvoices: (ids: number[]) => Promise<void>;
   onUpdateProduct: (productId: number, payload: { name: string; category: string; price: number; gst: number; stock: number; barcode: string }) => Promise<void>;
   onDeleteProduct: (productId: number) => Promise<void>;
+  onBulkDeleteProducts: (ids: number[]) => Promise<void>;
 }
 
 const REPORT_TABS: { id: ReportTab; label: string }[] = [
@@ -38,8 +40,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   products,
   onUpdateInvoice,
   onDeleteInvoice,
+  onBulkDeleteInvoices,
   onUpdateProduct,
   onDeleteProduct,
+  onBulkDeleteProducts,
 }) => {
   const [tab, setTab] = useState<ReportTab>('daily');
   const [fromDate, setFromDate] = useState('');
@@ -83,6 +87,52 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const pagedProducts = useMemo(() => pageSlice(products), [products, safePage, pageSize]);
   const startItem = list.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endItem = Math.min(list.length, safePage * pageSize);
+
+  const selectionKind: 'invoice' | 'product' | 'none' =
+    tab === 'purchase' || tab === 'inventory'
+      ? 'product'
+      : tab === 'daily' || tab === 'monthly' || tab === 'gst'
+        ? 'invoice'
+        : 'none';
+  const currentPageIds = useMemo(
+    () =>
+      selectionKind === 'product'
+        ? pagedProducts.map((p) => p.id)
+        : selectionKind === 'invoice'
+          ? pagedInvoices.map((inv) => inv.id)
+          : [],
+    [selectionKind, pagedProducts, pagedInvoices],
+  );
+
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  useEffect(() => { setSelectedIds(new Set()); }, [tab, safePage, pageSize, invoices.length, products.length]);
+
+  const allSelected = currentPageIds.length > 0 && currentPageIds.every((id) => selectedIds.has(id));
+  const toggleAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (currentPageIds.every((id) => next.has(id))) currentPageIds.forEach((id) => next.delete(id));
+      else currentPageIds.forEach((id) => next.add(id));
+      return next;
+    });
+  };
+  const toggleOne = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const handleBulkDelete = async () => {
+    if (selectionKind === 'none' || selectedIds.size === 0) return;
+    const label = selectionKind === 'invoice' ? 'invoice(s)' : 'product(s)';
+    if (!window.confirm(`Delete ${selectedIds.size} selected ${label}?`)) return;
+    const ids = Array.from(selectedIds);
+    if (selectionKind === 'invoice') await onBulkDeleteInvoices(ids);
+    else await onBulkDeleteProducts(ids);
+    setSelectedIds(new Set());
+  };
 
   const openEdit = (inv: InvoiceRecord) => {
     setEditingInvoice(inv);
@@ -192,6 +242,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         ))}
       </div>
 
+      {/* Bulk selection toolbar */}
+      {selectionKind !== 'none' && (
+        <div className="glass card p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <label className="flex items-center gap-2 text-xs font-bold text-slate-600">
+            <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={currentPageIds.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" />
+            Select all on this page ({currentPageIds.length})
+          </label>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-slate-500">{selectedIds.size} selected</span>
+            <button
+              type="button"
+              onClick={handleBulkDelete}
+              disabled={selectedIds.size === 0}
+              className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-extrabold hover:bg-rose-100 disabled:opacity-40 flex items-center gap-1"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Delete Selected
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Tab Content */}
       {(tab === 'daily' || tab === 'monthly') && (
         <div className="space-y-4">
@@ -227,6 +298,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <table className="shopiq-table">
                 <thead>
                   <tr>
+                    <th className="w-10">
+                      <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={currentPageIds.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label="Select all invoices" />
+                    </th>
                     <th>Invoice #</th>
                     <th>Date</th>
                     <th>Customer</th>
@@ -239,9 +313,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedInvoices.length === 0 && <tr><td colSpan={9} className="text-center py-10 text-sm text-slate-500">No invoices found.</td></tr>}
+                  {pagedInvoices.length === 0 && <tr><td colSpan={10} className="text-center py-10 text-sm text-slate-500">No invoices found.</td></tr>}
                   {pagedInvoices.map((inv) => (
                     <tr key={inv.id}>
+                      <td>
+                        <input type="checkbox" checked={selectedIds.has(inv.id)} onChange={() => toggleOne(inv.id)} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label={`Select ${inv.invoiceNo}`} />
+                      </td>
                       <td className="font-mono font-bold text-indigo-700">{inv.invoiceNo}</td>
                       <td>{inv.dateLabel}</td>
                       <td className="font-semibold">{inv.customerName}</td>
@@ -292,13 +369,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <table className="shopiq-table">
                 <thead>
                   <tr>
+                    <th className="w-10">
+                      <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={currentPageIds.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label="Select all invoices" />
+                    </th>
                     <th>Invoice #</th><th>Type</th><th>Taxable</th><th>CGST</th><th>SGST</th><th>Invoice Total</th><th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedInvoices.length === 0 && <tr><td colSpan={7} className="text-center py-10 text-sm text-slate-500">No invoices found.</td></tr>}
+                  {pagedInvoices.length === 0 && <tr><td colSpan={8} className="text-center py-10 text-sm text-slate-500">No invoices found.</td></tr>}
                   {pagedInvoices.map((inv) => (
                     <tr key={inv.id}>
+                      <td>
+                        <input type="checkbox" checked={selectedIds.has(inv.id)} onChange={() => toggleOne(inv.id)} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label={`Select ${inv.invoiceNo}`} />
+                      </td>
                       <td className="font-mono font-bold">{inv.invoiceNo}</td>
                       <td>{inv.isGst ? 'GST B2C' : 'Exempt'}</td>
                       <td className="tabular-nums">₹{inv.subtotal.toFixed(2)}</td>
@@ -367,13 +450,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <table className="shopiq-table">
               <thead>
                 <tr>
+                  <th className="w-10">
+                    <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={currentPageIds.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label="Select all products" />
+                  </th>
                   <th>SKU</th><th>Product</th><th>Category</th><th>Current Stock</th><th>Est. Purchase Value</th><th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {pagedProducts.length === 0 && <tr><td colSpan={6} className="text-center py-10 text-sm text-slate-500">No products found.</td></tr>}
+                {pagedProducts.length === 0 && <tr><td colSpan={7} className="text-center py-10 text-sm text-slate-500">No products found.</td></tr>}
                 {pagedProducts.map((p) => (
                   <tr key={p.id}>
+                    <td>
+                      <input type="checkbox" checked={selectedIds.has(p.id)} onChange={() => toggleOne(p.id)} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label={`Select ${p.name}`} />
+                    </td>
                     <td className="font-mono text-xs">{p.sku}</td>
                     <td className="font-bold">{p.name}</td>
                     <td>{p.category}</td>
@@ -417,13 +506,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <table className="shopiq-table">
                 <thead>
                   <tr>
+                    <th className="w-10">
+                      <input type="checkbox" checked={allSelected} onChange={toggleAll} disabled={currentPageIds.length === 0} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label="Select all products" />
+                    </th>
                     <th>Product</th><th>Category</th><th>Unit Price</th><th>Stock</th><th>Units Sold</th><th>Stock Valuation</th><th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedProducts.length === 0 && <tr><td colSpan={7} className="text-center py-10 text-sm text-slate-500">No products found.</td></tr>}
+                  {pagedProducts.length === 0 && <tr><td colSpan={8} className="text-center py-10 text-sm text-slate-500">No products found.</td></tr>}
                   {pagedProducts.map((p) => (
                     <tr key={p.id}>
+                      <td>
+                        <input type="checkbox" checked={selectedIds.has(p.id)} onChange={() => toggleOne(p.id)} className="w-4 h-4 rounded border-slate-300 accent-indigo-600" aria-label={`Select ${p.name}`} />
+                      </td>
                       <td className="font-bold">{p.name}</td>
                       <td>{p.category}</td>
                       <td className="tabular-nums">{formatINR(p.price)}</td>

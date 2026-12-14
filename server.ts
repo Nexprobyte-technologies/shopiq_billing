@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -51,6 +51,18 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 function getDomainDef(domainKey: string) {
   return BUSINESS_DOMAINS.find((d) => d.key === domainKey) ?? BUSINESS_DOMAINS[0];
+}
+
+function parseIdList(raw: unknown): number[] | null {
+  if (!Array.isArray(raw)) return null;
+  const ids = Array.from(
+    new Set(
+      raw
+        .map((value) => Number(value))
+        .filter((value) => Number.isInteger(value) && value > 0),
+    ),
+  );
+  return ids.length > 0 ? ids : null;
 }
 
 interface AuthedSocket extends WebSocket {
@@ -680,6 +692,60 @@ async function startServer() {
     }
   });
 
+  app.post('/api/products/bulk-delete', requireAuth, async (req, res) => {
+    try {
+      const ids = parseIdList(req.body?.ids);
+      if (!ids) {
+        res.status(400).json({ error: 'Valid product IDs array required.' });
+        return;
+      }
+
+      const deleted = await db.transaction(async (tx) => {
+        const rows = await tx
+          .delete(schema.products)
+          .where(inArray(schema.products.id, ids))
+          .returning();
+        if (rows.length === 0) return rows;
+
+        const profileCounts = new Map<string, number>();
+        const domainCounts = new Map<string, number>();
+        for (const prod of rows) {
+          const profileKey = getDomainDef(prod.domainKey).profile;
+          profileCounts.set(profileKey, (profileCounts.get(profileKey) ?? 0) + 1);
+          domainCounts.set(prod.domainKey, (domainCounts.get(prod.domainKey) ?? 0) + 1);
+        }
+
+        for (const [profileKey, count] of profileCounts) {
+          await tx
+            .update(schema.businessKpis)
+            .set({
+              totalProducts: sql`GREATEST(${schema.businessKpis.totalProducts} - ${count}, 0)`,
+            })
+            .where(eq(schema.businessKpis.profileKey, profileKey));
+        }
+
+        for (const [domainKey, count] of domainCounts) {
+          await tx.insert(schema.notifications).values({
+            domainKey,
+            title: 'Products Deleted',
+            detail: `${count} product${count === 1 ? '' : 's'} removed from inventory.`,
+            icon: 'alert',
+            isRead: false,
+            timeLabel: 'Just now',
+          });
+        }
+
+        return rows;
+      });
+
+      broadcastRealtime('product:bulk-deleted', { ids, count: deleted.length });
+      res.json({ ok: true, deletedCount: deleted.length });
+    } catch (err) {
+      console.error('Bulk delete products error:', err);
+      res.status(500).json({ error: 'Failed to delete products.' });
+    }
+  });
+
   app.post('/api/products/barcode-lookup', requireAuth, async (req, res) => {
     try {
       const code = normalizeBarcode(req.body?.barcode ?? req.body?.code);
@@ -1164,6 +1230,50 @@ async function startServer() {
     }
   });
 
+  app.post('/api/customers/bulk-delete', requireAuth, async (req, res) => {
+    try {
+      const ids = parseIdList(req.body?.ids);
+      if (!ids) {
+        res.status(400).json({ error: 'Valid customer IDs array required.' });
+        return;
+      }
+
+      const deleted = await db.transaction(async (tx) => {
+        const rows = await tx
+          .delete(schema.customers)
+          .where(inArray(schema.customers.id, ids))
+          .returning();
+        if (rows.length === 0) return rows;
+
+        const profileStats = new Map<string, { count: number; outstanding: number }>();
+        for (const cust of rows) {
+          const stat = profileStats.get(cust.profileKey) ?? { count: 0, outstanding: 0 };
+          stat.count += 1;
+          stat.outstanding += cust.outstanding;
+          profileStats.set(cust.profileKey, stat);
+        }
+
+        for (const [profileKey, stat] of profileStats) {
+          await tx
+            .update(schema.businessKpis)
+            .set({
+              totalCustomers: sql`GREATEST(${schema.businessKpis.totalCustomers} - ${stat.count}, 0)`,
+              pendingPayments: sql`GREATEST(0, ${schema.businessKpis.pendingPayments} - ${stat.outstanding})`,
+            })
+            .where(eq(schema.businessKpis.profileKey, profileKey));
+        }
+
+        return rows;
+      });
+
+      broadcastRealtime('customer:bulk-deleted', { ids, count: deleted.length });
+      res.json({ ok: true, deletedCount: deleted.length });
+    } catch (err) {
+      console.error('Bulk delete customers error:', err);
+      res.status(500).json({ error: 'Failed to delete customers.' });
+    }
+  });
+
   app.patch('/api/customers/:id/limit', requireAuth, async (req, res) => {
     try {
       const id = Number(req.params.id);
@@ -1240,6 +1350,27 @@ async function startServer() {
     } catch (err) {
       console.error('Delete notification error:', err);
       res.status(500).json({ error: 'Failed to delete notification.' });
+    }
+  });
+
+  app.post('/api/notifications/bulk-delete', requireAuth, async (req, res) => {
+    try {
+      const ids = parseIdList(req.body?.ids);
+      if (!ids) {
+        res.status(400).json({ error: 'Valid notification IDs array required.' });
+        return;
+      }
+
+      const rows = await db
+        .delete(schema.notifications)
+        .where(inArray(schema.notifications.id, ids))
+        .returning();
+
+      broadcastRealtime('notification:bulk-deleted', { ids, count: rows.length });
+      res.json({ ok: true, deletedCount: rows.length });
+    } catch (err) {
+      console.error('Bulk delete notifications error:', err);
+      res.status(500).json({ error: 'Failed to delete notifications.' });
     }
   });
 
@@ -1380,6 +1511,64 @@ async function startServer() {
     }
   });
 
+  app.post('/api/invoices/bulk-delete', requireAuth, async (req, res) => {
+    try {
+      const ids = parseIdList(req.body?.ids);
+      if (!ids) {
+        res.status(400).json({ error: 'Valid invoice IDs array required.' });
+        return;
+      }
+
+      const deleted = await db.transaction(async (tx) => {
+        const rows = await tx
+          .delete(schema.invoices)
+          .where(inArray(schema.invoices.id, ids))
+          .returning();
+        if (rows.length === 0) return rows;
+
+        const profileStats = new Map<string, { total: number; credit: number }>();
+        for (const inv of rows) {
+          const stat = profileStats.get(inv.profileKey) ?? { total: 0, credit: 0 };
+          stat.total += inv.total;
+          if (inv.status === 'Credit' || inv.paymentMethod === 'Credit') {
+            stat.credit += inv.total;
+          }
+          profileStats.set(inv.profileKey, stat);
+        }
+
+        for (const [profileKey, stat] of profileStats) {
+          await tx
+            .update(schema.businessKpis)
+            .set({
+              todaySales: sql`GREATEST(0, ${schema.businessKpis.todaySales} - ${stat.total})`,
+              monthlySales: sql`GREATEST(0, ${schema.businessKpis.monthlySales} - ${stat.total})`,
+              totalRevenue: sql`GREATEST(0, ${schema.businessKpis.totalRevenue} - ${stat.total})`,
+              pendingPayments: sql`GREATEST(0, ${schema.businessKpis.pendingPayments} - ${stat.credit})`,
+            })
+            .where(eq(schema.businessKpis.profileKey, profileKey));
+        }
+
+        for (const inv of rows) {
+          const wasCredit = inv.status === 'Credit' || inv.paymentMethod === 'Credit';
+          if (inv.customerId && wasCredit) {
+            await tx
+              .update(schema.customers)
+              .set({ outstanding: sql`GREATEST(0, ${schema.customers.outstanding} - ${inv.total})` })
+              .where(eq(schema.customers.id, inv.customerId));
+          }
+        }
+
+        return rows;
+      });
+
+      broadcastRealtime('invoice:bulk-deleted', { ids, count: deleted.length });
+      res.json({ ok: true, deletedCount: deleted.length });
+    } catch (err) {
+      console.error('Bulk delete invoices error:', err);
+      res.status(500).json({ error: 'Failed to delete invoices.' });
+    }
+  });
+
   // --- Super Admin Client Management ---
   app.post('/api/clients', requireAuth, requireSuperAdmin, async (req, res) => {
     try {
@@ -1482,6 +1671,27 @@ async function startServer() {
     } catch (err) {
       console.error('Delete client error:', err);
       res.status(500).json({ error: 'Failed to delete client.' });
+    }
+  });
+
+  app.post('/api/clients/bulk-delete', requireAuth, requireSuperAdmin, async (req, res) => {
+    try {
+      const ids = parseIdList(req.body?.ids);
+      if (!ids) {
+        res.status(400).json({ error: 'Valid client IDs array required.' });
+        return;
+      }
+
+      const rows = await db
+        .delete(schema.clients)
+        .where(inArray(schema.clients.id, ids))
+        .returning();
+
+      broadcastRealtime('client:bulk-deleted', { ids, count: rows.length });
+      res.json({ ok: true, deletedCount: rows.length });
+    } catch (err) {
+      console.error('Bulk delete clients error:', err);
+      res.status(500).json({ error: 'Failed to delete clients.' });
     }
   });
 
