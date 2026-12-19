@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { count, eq } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import { drizzle as drizzleNodePg, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { hashPassword } from '../lib/auth.ts';
@@ -393,7 +393,7 @@ async function seedOperationalData(): Promise<void> {
     {
       domainKey: 'supermarket',
       title: 'Daily GST Summary Ready',
-      detail: 'GSTR-1 export for FreshMart Supermarket is ready in Reports.',
+      detail: 'GSTR-1 export for Chennai bazaar is ready in Reports.',
       icon: 'bill',
       isRead: true,
       timeLabel: '2 hrs ago',
@@ -427,6 +427,31 @@ async function seedOperationalData(): Promise<void> {
       autoBackup: true,
     })),
   );
+}
+
+async function backfillStoreName(): Promise<void> {
+  await db
+    .update(schema.storeSettings)
+    .set({ shopName: 'Chennai bazaar' })
+    .where(
+      and(
+        eq(schema.storeSettings.domainKey, 'supermarket'),
+        eq(schema.storeSettings.shopName, 'FreshMart Supermarket'),
+      ),
+    );
+  await db
+    .update(schema.clients)
+    .set({ business: 'Chennai bazaar' })
+    .where(
+      and(
+        eq(schema.clients.code, 'CL1'),
+        eq(schema.clients.business, 'FreshMart Supermarket'),
+      ),
+    );
+  await db
+    .update(schema.notifications)
+    .set({ detail: 'GSTR-1 export for Chennai bazaar is ready in Reports.' })
+    .where(eq(schema.notifications.detail, 'GSTR-1 export for FreshMart Supermarket is ready in Reports.'));
 }
 
 async function backfillMissingBarcodes(): Promise<void> {
@@ -485,6 +510,7 @@ async function initDb(): Promise<void> {
   if (Number(existingProducts[0]?.total ?? 0) === 0) {
     await seedOperationalData();
   }
+  await backfillStoreName();
   await backfillMissingBarcodes();
 }
 

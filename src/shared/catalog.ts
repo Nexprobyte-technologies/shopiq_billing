@@ -64,7 +64,7 @@ export const COMPANY_ADDRESS =
   '1st Floor, Ninjammal Complex, Manikarampalayam, Coimbatore 641006';
 
 export const BUSINESS_DOMAINS: DomainDefinition[] = [
-  { key: 'supermarket', label: 'Grocery & Supermarket', slug: 'grocery-supermarket', name: 'FreshMart Supermarket', domain: 'freshmart.shopiq.demo', profile: 'supermarket' },
+  { key: 'supermarket', label: 'Grocery & Supermarket', slug: 'grocery-supermarket', name: 'Chennai bazaar', domain: 'freshmart.shopiq.demo', profile: 'supermarket' },
   { key: 'pharmacy', label: 'Medical & Pharmacy', slug: 'medical-pharmacy', name: 'MediCare Pharmacy', domain: 'medicare.shopiq.demo', profile: 'pharmacy' },
   { key: 'textile', label: 'Textile & Readymade Shops', slug: 'textile-readymade', name: 'StyleNest Fancy Store', domain: 'stylenest.shopiq.demo', profile: 'textile' },
   { key: 'departmental', label: 'Departmental Stores', slug: 'departmental-stores', name: 'FreshMart Departmental Store', domain: 'shopiq.demo/departmental-stores', profile: 'supermarket' },
@@ -501,7 +501,7 @@ export const SEED_CUSTOMERS: Record<'supermarket' | 'pharmacy' | 'textile', Seed
 
 export const SEED_KPIS: Record<'supermarket' | 'pharmacy' | 'textile', SeedKpi> = {
   supermarket: {
-    name: 'FreshMart Supermarket',
+    name: 'Chennai bazaar',
     tag: 'Supermarket • Coimbatore',
     today: 48250,
     monthly: 842600,
@@ -539,7 +539,7 @@ export const SEED_KPIS: Record<'supermarket' | 'pharmacy' | 'textile', SeedKpi> 
 };
 
 export const SEED_CLIENTS: SeedClient[] = [
-  { id: 'CL1', business: 'FreshMart Supermarket', owner: 'Anitha R.', type: 'Supermarket', domain: 'freshmart.shopiq.in', login: 'freshmart', status: 'Active' },
+  { id: 'CL1', business: 'Chennai bazaar', owner: 'Anitha R.', type: 'Supermarket', domain: 'freshmart.shopiq.in', login: 'freshmart', status: 'Active' },
   { id: 'CL2', business: 'MediCare Pharmacy', owner: 'Ramesh B.', type: 'Pharmacy', domain: 'medicare.shopiq.in', login: 'medicare', status: 'Active' },
   { id: 'CL3', business: 'StyleNest Fancy Store', owner: 'Meenakshi D.', type: 'Textile', domain: 'stylenest.shopiq.in', login: 'stylenest', status: 'Active' },
   { id: 'CL4', business: 'Annapurna Restaurant', owner: 'Karthik M.', type: 'Restaurant', domain: 'annapurna.shopiq.in', login: 'annapurna', status: 'Trial' },
