@@ -3,12 +3,15 @@ export type UserRole = 'Store Owner' | 'Super Admin' | 'Cashier';
 export type NavSection =
   | 'dashboard'
   | 'billing'
+  | 'manual-billing'
   | 'inventory'
   | 'customers'
   | 'reports'
   | 'admin'
   | 'settings'
   | 'notifications';
+
+export type PaperWidth = '58mm' | '80mm';
 
 export interface UserSession {
   id: number;
@@ -134,11 +137,51 @@ export interface NotificationItem {
 export interface StoreSettings {
   domainKey: string;
   shopName: string;
+  shopAddress: string;
+  shopPhone: string;
+  gstNumber: string;
+  gtin: string;
+  footerMessage: string;
+  taxInfo: string;
+  paperWidth: PaperWidth;
   gstDefault: boolean;
   thermalDefault: boolean;
   lowStockAlert: number;
   whatsapp: boolean;
   autoBackup: boolean;
+}
+
+export interface ManualBillItem {
+  name: string;
+  mrp: number;
+  rate: number;
+  qty: number;
+  amount: number;
+}
+
+export interface ManualBillRecord {
+  id: number;
+  billNo: string;
+  domainKey: string;
+  profileKey: string;
+  customerName: string;
+  customerPhone: string;
+  counterName: string;
+  billDate: string;
+  billTime: string;
+  itemsJson: ManualBillItem[];
+  subtotal: number;
+  discountAmount: number;
+  cgst: number;
+  sgst: number;
+  total: number;
+  amountTendered: number;
+  balance: number;
+  totalItems: number;
+  totalQty: number;
+  amountSaved: number;
+  createdBy: string;
+  createdAt: string;
 }
 
 export interface CartItem {

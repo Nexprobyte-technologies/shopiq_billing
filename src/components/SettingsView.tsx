@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { RotateCcw, Save, Settings } from 'lucide-react';
 import { COMPANY_ADDRESS, COMPANY_GSTIN } from '../shared/catalog.ts';
-import type { StoreSettings } from '../types/shopiq.ts';
+import type { PaperWidth, StoreSettings } from '../types/shopiq.ts';
 
 interface SettingsViewProps {
   domainLabel: string;
@@ -17,6 +17,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onResetDemoData,
 }) => {
   const [shopName, setShopName] = useState(settings.shopName || domainLabel);
+  const [shopAddress, setShopAddress] = useState(settings.shopAddress ?? '');
+  const [shopPhone, setShopPhone] = useState(settings.shopPhone ?? '');
+  const [gstNumber, setGstNumber] = useState(settings.gstNumber ?? '');
+  const [gtin, setGtin] = useState(settings.gtin ?? '');
+  const [footerMessage, setFooterMessage] = useState(
+    settings.footerMessage || 'Thank You! Visit Again!',
+  );
+  const [taxInfo, setTaxInfo] = useState(settings.taxInfo ?? 'Prices are tax inclusive');
+  const [paperWidth, setPaperWidth] = useState<PaperWidth>(
+    settings.paperWidth === '58mm' ? '58mm' : '80mm',
+  );
   const [gstDefault, setGstDefault] = useState(settings.gstDefault);
   const [thermalDefault, setThermalDefault] = useState(settings.thermalDefault);
   const [lowStockAlert, setLowStockAlert] = useState(settings.lowStockAlert);
@@ -27,6 +38,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     setShopName(settings.shopName || domainLabel);
+    setShopAddress(settings.shopAddress ?? '');
+    setShopPhone(settings.shopPhone ?? '');
+    setGstNumber(settings.gstNumber ?? '');
+    setGtin(settings.gtin ?? '');
+    setFooterMessage(settings.footerMessage || 'Thank You! Visit Again!');
+    setTaxInfo(settings.taxInfo ?? 'Prices are tax inclusive');
+    setPaperWidth(settings.paperWidth === '58mm' ? '58mm' : '80mm');
     setGstDefault(settings.gstDefault);
     setThermalDefault(settings.thermalDefault);
     setLowStockAlert(settings.lowStockAlert);
@@ -40,6 +58,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       await onSaveSettings({
         shopName,
+        shopAddress,
+        shopPhone,
+        gstNumber,
+        gtin,
+        footerMessage,
+        taxInfo,
+        paperWidth,
         gstDefault,
         thermalDefault,
         lowStockAlert,
@@ -94,12 +119,113 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100 space-y-4">
+          <div>
+            <div className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+              Manual Billing Receipt &amp; Thermal Printer
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              These values are printed on every manual billing thermal receipt. Leave optional fields
+              blank to omit them.
+            </p>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Shop Address
+              </label>
+              <input
+                type="text"
+                value={shopAddress}
+                onChange={(e) => setShopAddress(e.target.value)}
+                placeholder={COMPANY_ADDRESS}
+                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 bg-white text-sm font-semibold"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Phone Number
+              </label>
+              <input
+                type="text"
+                value={shopPhone}
+                onChange={(e) => setShopPhone(e.target.value)}
+                placeholder="Shop phone number"
+                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 bg-white text-sm font-semibold"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                GST Number <span className="normal-case text-slate-400">(optional)</span>
+              </label>
+              <input
+                type="text"
+                value={gstNumber}
+                onChange={(e) => setGstNumber(e.target.value)}
+                placeholder={COMPANY_GSTIN}
+                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 bg-white text-sm font-semibold font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                GTIN <span className="normal-case text-slate-400">(optional)</span>
+              </label>
+              <input
+                type="text"
+                value={gtin}
+                onChange={(e) => setGtin(e.target.value)}
+                placeholder="GTIN / barcode reference"
+                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 bg-white text-sm font-semibold font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Default Printer Paper Width
+              </label>
+              <select
+                value={paperWidth}
+                onChange={(e) => setPaperWidth(e.target.value === '58mm' ? '58mm' : '80mm')}
+                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 bg-white text-sm font-bold"
+              >
+                <option value="80mm">80mm thermal paper</option>
+                <option value="58mm">58mm thermal paper</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Tax Inclusive / Exclusive Information
+              </label>
+              <input
+                type="text"
+                value={taxInfo}
+                onChange={(e) => setTaxInfo(e.target.value)}
+                placeholder="Prices are tax inclusive"
+                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 bg-white text-sm font-semibold"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Receipt Footer Message
+              </label>
+              <input
+                type="text"
+                value={footerMessage}
+                onChange={(e) => setFooterMessage(e.target.value)}
+                placeholder="Thank You! Visit Again!"
+                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 bg-white text-sm font-semibold"
+              />
+            </div>
+          </div>
+        </div>
+
         <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
           <div>
-            <strong>Registered GSTIN:</strong> <span className="font-mono">{COMPANY_GSTIN}</span>
+            <strong>Registered GSTIN (default):</strong>{' '}
+            <span className="font-mono">{COMPANY_GSTIN}</span>
           </div>
           <div>
-            <strong>Address:</strong> {COMPANY_ADDRESS}
+            <strong>Address (default):</strong> {COMPANY_ADDRESS}
           </div>
         </div>
 

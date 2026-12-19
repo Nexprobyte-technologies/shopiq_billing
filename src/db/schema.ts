@@ -25,6 +25,14 @@ export interface HeldCartItemPayload {
   discount: number;
 }
 
+export interface ManualBillItemPayload {
+  name: string;
+  mrp: number;
+  rate: number;
+  qty: number;
+  amount: number;
+}
+
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   email: text('email').notNull().unique(),
@@ -132,10 +140,42 @@ export const notifications = pgTable('notifications', {
 export const storeSettings = pgTable('store_settings', {
   domainKey: text('domain_key').primaryKey(),
   shopName: text('shop_name').notNull().default(''),
+  shopAddress: text('shop_address').notNull().default(''),
+  shopPhone: text('shop_phone').notNull().default(''),
+  gstNumber: text('gst_number').notNull().default(''),
+  gtin: text('gtin').notNull().default(''),
+  footerMessage: text('footer_message').notNull().default('Thank You! Visit Again!'),
+  taxInfo: text('tax_info').notNull().default('Prices are tax inclusive'),
+  paperWidth: text('paper_width').notNull().default('80mm'),
   gstDefault: boolean('gst_default').notNull().default(true),
   thermalDefault: boolean('thermal_default').notNull().default(false),
   lowStockAlert: integer('low_stock_alert').notNull().default(10),
   whatsapp: boolean('whatsapp').notNull().default(true),
   autoBackup: boolean('auto_backup').notNull().default(true),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const manualBills = pgTable('manual_bills', {
+  id: serial('id').primaryKey(),
+  billNo: text('bill_no').notNull().unique(),
+  domainKey: text('domain_key').notNull(),
+  profileKey: text('profile_key').notNull(),
+  customerName: text('customer_name').notNull().default(''),
+  customerPhone: text('customer_phone').notNull().default(''),
+  counterName: text('counter_name').notNull().default('Counter 1'),
+  billDate: text('bill_date').notNull(),
+  billTime: text('bill_time').notNull(),
+  itemsJson: jsonb('items_json').$type<ManualBillItemPayload[]>().notNull(),
+  subtotal: doublePrecision('subtotal').notNull(),
+  discountAmount: doublePrecision('discount_amount').notNull().default(0),
+  cgst: doublePrecision('cgst').notNull().default(0),
+  sgst: doublePrecision('sgst').notNull().default(0),
+  total: doublePrecision('total').notNull(),
+  amountTendered: doublePrecision('amount_tendered').notNull().default(0),
+  balance: doublePrecision('balance').notNull().default(0),
+  totalItems: integer('total_items').notNull().default(0),
+  totalQty: doublePrecision('total_qty').notNull().default(0),
+  amountSaved: doublePrecision('amount_saved').notNull().default(0),
+  createdBy: text('created_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });

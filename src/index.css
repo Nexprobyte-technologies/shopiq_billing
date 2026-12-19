@@ -143,8 +143,20 @@ table.shopiq-table td {
   }
 }
 
+.thermal-receipt {
+  color: #000000;
+  background: #ffffff;
+  overflow-wrap: anywhere;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
 @media print {
   .no-print {
     display: none !important;
+  }
+  html,
+  body {
+    background: #ffffff !important;
   }
 }

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, like, sql } from 'drizzle-orm';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -51,6 +51,189 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 function getDomainDef(domainKey: string) {
   return BUSINESS_DOMAINS.find((d) => d.key === domainKey) ?? BUSINESS_DOMAINS[0];
+}
+
+function round2(value: number): number {
+  return Number(value.toFixed(2));
+}
+
+function round3(value: number): number {
+  return Number(value.toFixed(3));
+}
+
+function localDateString(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function localTimeString(date = new Date()): string {
+  const h = String(date.getHours()).padStart(2, '0');
+  const m = String(date.getMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+function normalizeBillDate(raw: unknown): string {
+  const value = String(raw ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  return localDateString();
+}
+
+function normalizeBillTime(raw: unknown): string {
+  const value = String(raw ?? '').trim();
+  if (/^\d{2}:\d{2}(:\d{2})?$/.test(value)) return value.slice(0, 5);
+  return localTimeString();
+}
+
+function billDatePrefix(billDate: string): string {
+  return `MB-${billDate.replace(/[^0-9]/g, '').slice(0, 8)}-`;
+}
+
+async function computeNextManualBillNo(billDate: string): Promise<string> {
+  const prefix = billDatePrefix(billDate);
+  const rows = await db
+    .select({ billNo: schema.manualBills.billNo })
+    .from(schema.manualBills)
+    .where(like(schema.manualBills.billNo, `${prefix}%`));
+  let maxSeq = 0;
+  for (const row of rows) {
+    const seq = Number(row.billNo.slice(prefix.length));
+    if (Number.isInteger(seq) && seq > maxSeq) maxSeq = seq;
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+}
+
+function normalizePaperWidth(raw: unknown): '58mm' | '80mm' {
+  return String(raw ?? '').trim() === '58mm' ? '58mm' : '80mm';
+}
+
+interface ParsedManualBillPayload {
+  items: schema.ManualBillItemPayload[];
+  discountAmount: number;
+  cgst: number;
+  sgst: number;
+  subtotal: number;
+  total: number;
+  amountTendered: number;
+  balance: number;
+  totalItems: number;
+  totalQty: number;
+  amountSaved: number;
+  customerName: string;
+  customerPhone: string;
+  counterName: string;
+  billDate: string;
+  billTime: string;
+}
+
+function parseManualBillPayload(
+  body: Record<string, unknown>,
+): { error: string } | { data: ParsedManualBillPayload } {
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  if (rawItems.length === 0) {
+    return { error: 'Add at least one product item to save the bill.' };
+  }
+  if (rawItems.length > 200) {
+    return { error: 'A single bill cannot contain more than 200 items.' };
+  }
+
+  const items: schema.ManualBillItemPayload[] = [];
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const raw = (rawItems[i] ?? {}) as Record<string, unknown>;
+    const name = String(raw.name ?? '').trim();
+    const mrp = Number(raw.mrp);
+    const rate = Number(raw.rate);
+    const qty = Number(raw.qty);
+    if (!name) {
+      return { error: `Item ${i + 1}: item name is required.` };
+    }
+    if (name.length > 150) {
+      return { error: `Item ${i + 1}: item name is too long (max 150 characters).` };
+    }
+    if (!Number.isFinite(mrp) || mrp < 0 || mrp > 1e7) {
+      return { error: `Item ${i + 1}: enter a valid non-negative MRP.` };
+    }
+    if (!Number.isFinite(rate) || rate < 0 || rate > 1e7) {
+      return { error: `Item ${i + 1}: enter a valid non-negative rate.` };
+    }
+    if (!Number.isFinite(qty) || qty <= 0 || qty > 1e5) {
+      return { error: `Item ${i + 1}: enter a valid quantity greater than 0.` };
+    }
+    const cleanQty = round3(qty);
+    items.push({
+      name,
+      mrp: round2(mrp),
+      rate: round2(rate),
+      qty: cleanQty,
+      amount: round2(round2(rate) * cleanQty),
+    });
+  }
+
+  const discountRaw = Number(body.discountAmount ?? 0);
+  const cgst = Number(body.cgst ?? 0);
+  const sgst = Number(body.sgst ?? 0);
+  if (!Number.isFinite(discountRaw) || discountRaw < 0) {
+    return { error: 'Discount must be a valid non-negative amount.' };
+  }
+  if (!Number.isFinite(cgst) || cgst < 0 || !Number.isFinite(sgst) || sgst < 0) {
+    return { error: 'CGST and SGST must be valid non-negative amounts.' };
+  }
+
+  const discountAmount = round2(discountRaw);
+  const subtotal = round2(items.reduce((sum, it) => sum + it.amount, 0));
+  if (discountAmount > subtotal) {
+    return { error: 'Discount cannot exceed the subtotal amount.' };
+  }
+  const total = round2(subtotal - discountAmount + round2(cgst) + round2(sgst));
+  if (total < 0) {
+    return { error: 'Bill total cannot be negative.' };
+  }
+
+  const tenderedRaw = body.amountTendered;
+  const amountTendered =
+    tenderedRaw === undefined || tenderedRaw === null || tenderedRaw === ''
+      ? total
+      : Number(tenderedRaw);
+  if (!Number.isFinite(amountTendered) || amountTendered < 0) {
+    return { error: 'Amount tendered must be a valid non-negative amount.' };
+  }
+
+  const balance = round2(round2(amountTendered) - total);
+  const totalItems = items.length;
+  const totalQty = round3(items.reduce((sum, it) => sum + it.qty, 0));
+  const mrpSavings = items.reduce(
+    (sum, it) => sum + Math.max(0, it.mrp - it.rate) * it.qty,
+    0,
+  );
+  const amountSaved = round2(Math.max(0, mrpSavings) + discountAmount);
+
+  const customerName = String(body.customerName ?? '').trim().slice(0, 120);
+  const customerPhone = String(body.customerPhone ?? '').trim().slice(0, 30);
+  const counterName = String(body.counterName ?? '').trim().slice(0, 60) || 'Counter 1';
+  const billDate = normalizeBillDate(body.billDate);
+  const billTime = normalizeBillTime(body.billTime);
+
+  return {
+    data: {
+      items,
+      discountAmount,
+      cgst: round2(cgst),
+      sgst: round2(sgst),
+      subtotal,
+      total,
+      amountTendered: round2(amountTendered),
+      balance,
+      totalItems,
+      totalQty,
+      amountSaved,
+      customerName,
+      customerPhone,
+      counterName,
+      billDate,
+      billTime,
+    },
+  };
 }
 
 function parseIdList(raw: unknown): number[] | null {
@@ -169,6 +352,13 @@ async function fetchBootstrapData(domainKey: string) {
   const settings = settingRows[0] ?? {
     domainKey: domainDef.key,
     shopName: domainDef.name,
+    shopAddress: '',
+    shopPhone: '',
+    gstNumber: '',
+    gtin: '',
+    footerMessage: 'Thank You! Visit Again!',
+    taxInfo: 'Prices are tax inclusive',
+    paperWidth: '80mm',
     gstDefault: true,
     thermalDefault: false,
     lowStockAlert: 10,
@@ -1374,30 +1564,368 @@ async function startServer() {
     }
   });
 
+  // --- Manual Billing (independent of inventory) ---
+  app.get('/api/manual-bills/next-number', requireAuth, async (req, res) => {
+    try {
+      const billDate = normalizeBillDate(req.query.date);
+      const billNo = await computeNextManualBillNo(billDate);
+      res.json({ billNo, billDate });
+    } catch (err) {
+      console.error('Next manual bill number error:', err);
+      res.status(500).json({ error: 'Failed to generate the next bill number.' });
+    }
+  });
+
+  app.get('/api/manual-bills', requireAuth, async (req, res) => {
+    try {
+      const domainKey = getDomainDef(String(req.query.domain ?? 'supermarket')).key;
+      const rows = await db
+        .select()
+        .from(schema.manualBills)
+        .where(eq(schema.manualBills.domainKey, domainKey))
+        .orderBy(desc(schema.manualBills.id))
+        .limit(500);
+      res.json(rows);
+    } catch (err) {
+      console.error('List manual bills error:', err);
+      res.status(500).json({ error: 'Failed to load manual bills.' });
+    }
+  });
+
+  app.get('/api/manual-bills/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid manual bill ID.' });
+        return;
+      }
+      const [row] = await db
+        .select()
+        .from(schema.manualBills)
+        .where(eq(schema.manualBills.id, id))
+        .limit(1);
+      if (!row) {
+        res.status(404).json({ error: 'Manual bill not found.' });
+        return;
+      }
+      res.json(row);
+    } catch (err) {
+      console.error('Get manual bill error:', err);
+      res.status(500).json({ error: 'Failed to load manual bill.' });
+    }
+  });
+
+  app.post('/api/manual-bills', requireAuth, async (req, res) => {
+    try {
+      const domainDef = getDomainDef(String(req.body?.domainKey ?? 'supermarket'));
+      const domainKey = domainDef.key;
+      const profileKey = domainDef.profile;
+
+      const parsed = parseManualBillPayload(req.body ?? {});
+      if ('error' in parsed) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      const {
+        items,
+        discountAmount,
+        cgst,
+        sgst,
+        subtotal,
+        total,
+        amountTendered,
+        balance,
+        totalItems,
+        totalQty,
+        amountSaved,
+        customerName,
+        customerPhone,
+        counterName,
+        billDate,
+        billTime,
+      } = parsed.data;
+
+      const requestedBillNo = String(req.body?.billNo ?? '').trim();
+      const hasRequestedBillNo = requestedBillNo.length > 0;
+      if (hasRequestedBillNo && !/^MB-\d{8}-\d{4,}$/.test(requestedBillNo)) {
+        res.status(400).json({ error: 'Invalid bill number format.' });
+        return;
+      }
+      if (hasRequestedBillNo) {
+        const dup = await db
+          .select({ id: schema.manualBills.id })
+          .from(schema.manualBills)
+          .where(eq(schema.manualBills.billNo, requestedBillNo))
+          .limit(1);
+        if (dup[0]) {
+          res.status(409).json({ error: `Bill number ${requestedBillNo} already exists. Please refresh the bill number.` });
+          return;
+        }
+      }
+
+      let savedBill: typeof schema.manualBills.$inferSelect | null = null;
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 5 && !savedBill; attempt += 1) {
+        try {
+          savedBill = await db.transaction(async (tx) => {
+            let billNo: string;
+            if (hasRequestedBillNo) {
+              billNo = requestedBillNo;
+            } else {
+              const prefix = billDatePrefix(billDate);
+              const existingRows = await tx
+                .select({ billNo: schema.manualBills.billNo })
+                .from(schema.manualBills)
+                .where(like(schema.manualBills.billNo, `${prefix}%`));
+              let maxSeq = 0;
+              for (const row of existingRows) {
+                const seq = Number(row.billNo.slice(prefix.length));
+                if (Number.isInteger(seq) && seq > maxSeq) maxSeq = seq;
+              }
+              billNo = `${prefix}${String(maxSeq + 1 + attempt).padStart(4, '0')}`;
+            }
+
+            const [created] = await tx
+              .insert(schema.manualBills)
+              .values({
+                billNo,
+                domainKey,
+                profileKey,
+                customerName,
+                customerPhone,
+                counterName,
+                billDate,
+                billTime,
+                itemsJson: items,
+                subtotal,
+                discountAmount: round2(discountAmount),
+                cgst: round2(cgst),
+                sgst: round2(sgst),
+                total,
+                amountTendered: round2(amountTendered),
+                balance,
+                totalItems,
+                totalQty,
+                amountSaved,
+                createdBy: req.user?.email ?? '',
+              })
+              .returning();
+
+            await tx.insert(schema.notifications).values({
+              domainKey,
+              title: `Manual Bill ${billNo} Saved`,
+              detail: `${customerName || 'Walk-in Customer'} • ₹${total.toFixed(2)} (${totalItems} item${totalItems === 1 ? '' : 's'})`,
+              icon: 'bill',
+              isRead: false,
+              timeLabel: 'Just now',
+            });
+
+            return created;
+          });
+        } catch (err) {
+          lastError = err;
+          const msg = String((err as any)?.message ?? '').toLowerCase();
+          const isUnique = msg.includes('unique') || msg.includes('duplicate');
+          if (!isUnique) throw err;
+          if (hasRequestedBillNo) {
+            res.status(409).json({ error: `Bill number ${requestedBillNo} already exists. Please refresh the bill number.` });
+            return;
+          }
+        }
+      }
+
+      if (!savedBill) {
+        console.error('Create manual bill error:', lastError);
+        res.status(500).json({ error: 'Failed to generate a unique bill number. Please try again.' });
+        return;
+      }
+
+      res.status(201).json(savedBill);
+    } catch (err) {
+      console.error('Create manual bill error:', err);
+      const message = err instanceof Error ? err.message : 'Failed to save manual bill.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.put('/api/manual-bills/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid manual bill ID.' });
+        return;
+      }
+      const [existing] = await db
+        .select()
+        .from(schema.manualBills)
+        .where(eq(schema.manualBills.id, id))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Manual bill not found.' });
+        return;
+      }
+      if (
+        req.body?.domainKey !== undefined &&
+        req.body?.domainKey !== null &&
+        req.body?.domainKey !== '' &&
+        getDomainDef(String(req.body.domainKey)).key !== existing.domainKey
+      ) {
+        res.status(404).json({ error: 'Manual bill not found for this business domain.' });
+        return;
+      }
+
+      const parsed = parseManualBillPayload(req.body ?? {});
+      if ('error' in parsed) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      const data = parsed.data;
+
+      const [updated] = await db
+        .update(schema.manualBills)
+        .set({
+          customerName: data.customerName,
+          customerPhone: data.customerPhone,
+          counterName: data.counterName,
+          billDate: data.billDate,
+          billTime: data.billTime,
+          itemsJson: data.items,
+          subtotal: data.subtotal,
+          discountAmount: data.discountAmount,
+          cgst: data.cgst,
+          sgst: data.sgst,
+          total: data.total,
+          amountTendered: data.amountTendered,
+          balance: data.balance,
+          totalItems: data.totalItems,
+          totalQty: data.totalQty,
+          amountSaved: data.amountSaved,
+        })
+        .where(eq(schema.manualBills.id, id))
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'Manual bill not found.' });
+        return;
+      }
+      res.json(updated);
+    } catch (err) {
+      console.error('Update manual bill error:', err);
+      const message = err instanceof Error ? err.message : 'Failed to update manual bill.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.delete('/api/manual-bills/:id', requireAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid manual bill ID.' });
+        return;
+      }
+      const domainRaw = req.query.domain;
+      const rows =
+        typeof domainRaw === 'string' && domainRaw.trim() !== ''
+          ? await db
+              .delete(schema.manualBills)
+              .where(
+                and(
+                  eq(schema.manualBills.id, id),
+                  eq(schema.manualBills.domainKey, getDomainDef(domainRaw).key),
+                ),
+              )
+              .returning()
+          : await db
+              .delete(schema.manualBills)
+              .where(eq(schema.manualBills.id, id))
+              .returning();
+      if (!rows[0]) {
+        res.status(404).json({ error: 'Manual bill not found.' });
+        return;
+      }
+      res.json({ ok: true, deletedId: rows[0].id });
+    } catch (err) {
+      console.error('Delete manual bill error:', err);
+      res.status(500).json({ error: 'Failed to delete manual bill.' });
+    }
+  });
+
+  app.post('/api/manual-bills/bulk-delete', requireAuth, async (req, res) => {
+    try {
+      const ids = parseIdList(req.body?.ids);
+      if (!ids) {
+        res.status(400).json({ error: 'Select at least one valid bill to delete.' });
+        return;
+      }
+      const domainRaw = req.body?.domainKey;
+      const rows =
+        typeof domainRaw === 'string' && domainRaw.trim() !== ''
+          ? await db
+              .delete(schema.manualBills)
+              .where(
+                and(
+                  inArray(schema.manualBills.id, ids),
+                  eq(schema.manualBills.domainKey, getDomainDef(domainRaw).key),
+                ),
+              )
+              .returning()
+          : await db
+              .delete(schema.manualBills)
+              .where(inArray(schema.manualBills.id, ids))
+              .returning();
+      res.json({
+        ok: true,
+        deletedCount: rows.length,
+        deletedIds: rows.map((row) => row.id),
+      });
+    } catch (err) {
+      console.error('Bulk delete manual bills error:', err);
+      res.status(500).json({ error: 'Failed to delete the selected bills.' });
+    }
+  });
+
   // --- Settings ---
   app.patch('/api/settings', requireAuth, async (req, res) => {
     try {
       const domainDef = getDomainDef(String(req.body?.domainKey ?? 'supermarket'));
       const domainKey = domainDef.key;
-      const shopName = String(req.body?.shopName ?? domainDef.name).trim() || domainDef.name;
-      const gstDefault = Boolean(req.body?.gstDefault ?? true);
-      const thermalDefault = Boolean(req.body?.thermalDefault ?? false);
-      const lowStockAlert = Math.max(1, Math.floor(Number(req.body?.lowStockAlert ?? 10)));
-      const whatsapp = Boolean(req.body?.whatsapp ?? true);
-      const autoBackup = Boolean(req.body?.autoBackup ?? true);
 
       const existing = await db
         .select()
         .from(schema.storeSettings)
         .where(eq(schema.storeSettings.domainKey, domainKey))
         .limit(1);
+      const current = existing[0];
+
+      const shopName = String(req.body?.shopName ?? current?.shopName ?? domainDef.name).trim() || domainDef.name;
+      const shopAddress = String(req.body?.shopAddress ?? current?.shopAddress ?? '').trim();
+      const shopPhone = String(req.body?.shopPhone ?? current?.shopPhone ?? '').trim();
+      const gstNumber = String(req.body?.gstNumber ?? current?.gstNumber ?? '').trim();
+      const gtin = String(req.body?.gtin ?? current?.gtin ?? '').trim();
+      const footerMessage =
+        String(req.body?.footerMessage ?? current?.footerMessage ?? 'Thank You! Visit Again!').trim() ||
+        'Thank You! Visit Again!';
+      const taxInfo = String(req.body?.taxInfo ?? current?.taxInfo ?? 'Prices are tax inclusive').trim();
+      const paperWidth = normalizePaperWidth(req.body?.paperWidth ?? current?.paperWidth ?? '80mm');
+      const gstDefault = Boolean(req.body?.gstDefault ?? current?.gstDefault ?? true);
+      const thermalDefault = Boolean(req.body?.thermalDefault ?? current?.thermalDefault ?? false);
+      const lowStockAlert = Math.max(1, Math.floor(Number(req.body?.lowStockAlert ?? current?.lowStockAlert ?? 10)));
+      const whatsapp = Boolean(req.body?.whatsapp ?? current?.whatsapp ?? true);
+      const autoBackup = Boolean(req.body?.autoBackup ?? current?.autoBackup ?? true);
 
       let saved;
-      if (existing[0]) {
+      if (current) {
         const [updated] = await db
           .update(schema.storeSettings)
           .set({
             shopName,
+            shopAddress,
+            shopPhone,
+            gstNumber,
+            gtin,
+            footerMessage,
+            taxInfo,
+            paperWidth,
             gstDefault,
             thermalDefault,
             lowStockAlert,
@@ -1414,6 +1942,13 @@ async function startServer() {
           .values({
             domainKey,
             shopName,
+            shopAddress,
+            shopPhone,
+            gstNumber,
+            gtin,
+            footerMessage,
+            taxInfo,
+            paperWidth,
             gstDefault,
             thermalDefault,
             lowStockAlert,

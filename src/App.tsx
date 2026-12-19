@@ -5,6 +5,7 @@ import { BillingView } from './components/BillingView.tsx';
 import { CustomersView } from './components/CustomersView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { InventoryView } from './components/InventoryView.tsx';
+import { ManualBillingView } from './components/ManualBillingView.tsx';
 import { NavigationShell } from './components/NavigationShell.tsx';
 import { NotificationsView } from './components/NotificationsView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
@@ -174,7 +175,7 @@ export default function App() {
       activeConnections={activeConnections || data?.activeConnections || 0}
       onLogout={handleLogout}
     >
-      {!data || loading ? (
+      {!data ? (
         <div className="glass card p-10 text-center text-sm font-bold text-slate-500">
           Loading {currentDomain.label} workspace from PostgreSQL...
         </div>
@@ -311,6 +312,17 @@ export default function App() {
                 await apiRequest(`/api/held-bills/${heldId}`, { method: 'DELETE' }, token);
                 await loadBootstrap(token, domainKey);
               }}
+            />
+          )}
+
+          {activeNav === 'manual-billing' && (
+            <ManualBillingView
+              domainKey={domainKey}
+              domainLabel={currentDomain.name}
+              token={token}
+              user={user}
+              settings={data.settings}
+              showToast={showToast}
             />
           )}
 

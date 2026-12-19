@@ -177,6 +177,13 @@ async function createTables(): Promise<void> {
     `CREATE TABLE IF NOT EXISTS store_settings (
       domain_key TEXT PRIMARY KEY,
       shop_name TEXT NOT NULL DEFAULT '',
+      shop_address TEXT NOT NULL DEFAULT '',
+      shop_phone TEXT NOT NULL DEFAULT '',
+      gst_number TEXT NOT NULL DEFAULT '',
+      gtin TEXT NOT NULL DEFAULT '',
+      footer_message TEXT NOT NULL DEFAULT 'Thank You! Visit Again!',
+      tax_info TEXT NOT NULL DEFAULT 'Prices are tax inclusive',
+      paper_width TEXT NOT NULL DEFAULT '80mm',
       gst_default BOOLEAN NOT NULL DEFAULT TRUE,
       thermal_default BOOLEAN NOT NULL DEFAULT FALSE,
       low_stock_alert INTEGER NOT NULL DEFAULT 10,
@@ -184,6 +191,39 @@ async function createTables(): Promise<void> {
       auto_backup BOOLEAN NOT NULL DEFAULT TRUE,
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     )`,
+    `ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS shop_address TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS shop_phone TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS gst_number TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS gtin TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS footer_message TEXT NOT NULL DEFAULT 'Thank You! Visit Again!'`,
+    `ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tax_info TEXT NOT NULL DEFAULT 'Prices are tax inclusive'`,
+    `ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS paper_width TEXT NOT NULL DEFAULT '80mm'`,
+    `CREATE TABLE IF NOT EXISTS manual_bills (
+      id SERIAL PRIMARY KEY,
+      bill_no TEXT NOT NULL UNIQUE,
+      domain_key TEXT NOT NULL,
+      profile_key TEXT NOT NULL,
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_phone TEXT NOT NULL DEFAULT '',
+      counter_name TEXT NOT NULL DEFAULT 'Counter 1',
+      bill_date TEXT NOT NULL,
+      bill_time TEXT NOT NULL,
+      items_json JSONB NOT NULL,
+      subtotal DOUBLE PRECISION NOT NULL,
+      discount_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+      cgst DOUBLE PRECISION NOT NULL DEFAULT 0,
+      sgst DOUBLE PRECISION NOT NULL DEFAULT 0,
+      total DOUBLE PRECISION NOT NULL,
+      amount_tendered DOUBLE PRECISION NOT NULL DEFAULT 0,
+      balance DOUBLE PRECISION NOT NULL DEFAULT 0,
+      total_items INTEGER NOT NULL DEFAULT 0,
+      total_qty DOUBLE PRECISION NOT NULL DEFAULT 0,
+      amount_saved DOUBLE PRECISION NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_manual_bills_domain ON manual_bills(domain_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_manual_bills_profile ON manual_bills(profile_key)`,
     // Legacy databases created before barcodes existed need the column added
     // before any statement below can reference it. Safe no-op on new installs.
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS barcode TEXT NOT NULL DEFAULT ''`,
@@ -500,7 +540,7 @@ export async function ensureSchemaAndSeed(): Promise<void> {
 export async function resetDatabaseToSeed(): Promise<void> {
   await createTables();
   await execRaw(
-    `TRUNCATE TABLE invoices, held_bills, customers, products, business_kpis, clients, notifications, store_settings RESTART IDENTITY CASCADE`,
+    `TRUNCATE TABLE invoices, held_bills, manual_bills, customers, products, business_kpis, clients, notifications, store_settings RESTART IDENTITY CASCADE`,
   );
   await seedDefaultUsers();
   await seedOperationalData();

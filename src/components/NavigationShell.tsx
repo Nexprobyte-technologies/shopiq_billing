@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Printer,
   Receipt,
   Search,
   Settings,
@@ -38,6 +39,7 @@ interface NavigationShellProps {
 const NAV_ITEMS: { id: NavSection; label: string; icon: React.FC<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'billing', label: 'Billing / POS', icon: Receipt },
+  { id: 'manual-billing', label: 'Manual Billing', icon: Printer },
   { id: 'inventory', label: 'Inventory', icon: Boxes },
   { id: 'customers', label: 'Customers', icon: Users },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
@@ -248,7 +250,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
 
       {/* Mobile Bottom Navigation */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 flex items-center justify-around no-print">
-        {NAV_ITEMS.slice(0, 5).map((item) => {
+        {NAV_ITEMS.slice(0, 6).map((item) => {
           const Icon = item.icon;
           const isActive = activeNav === item.id;
           return (
@@ -256,7 +258,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
               key={item.id}
               type="button"
               onClick={() => onSelectNav(item.id)}
-              className={`flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-xl text-[11px] font-bold ${
+              className={`flex flex-col items-center gap-0.5 px-1.5 sm:px-2.5 py-1 rounded-xl text-[10px] sm:text-[11px] font-bold ${
                 isActive ? 'text-indigo-700' : 'text-slate-500'
               }`}
             >
